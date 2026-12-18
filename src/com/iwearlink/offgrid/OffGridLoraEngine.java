@@ -22,6 +22,8 @@ import android.os.Handler;
 import android.os.Looper;
 import android.os.ParcelUuid;
 
+import androidx.wear.tiles.TileService;
+
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -72,12 +74,12 @@ public final class OffGridLoraEngine {
 
     public static final class ScannedNode {
         public final BluetoothDevice device;
-        public final String name;
+        public volatile String name;
         public final String address;
         public volatile int rssi;
         int shownRssi;
-        public final boolean isRNode;
-        public final boolean isMeshtastic;
+        public volatile boolean isRNode;
+        public volatile boolean isMeshtastic;
 
         public ScannedNode(BluetoothDevice device, String name, int rssi, boolean isRNode, boolean isMeshtastic) {
             this.device = device;
@@ -148,6 +150,7 @@ public final class OffGridLoraEngine {
     public volatile boolean crotonMeshDetected = false;
     public volatile String firmwareVersion = "";
     public volatile String boardRole = "";
+    public volatile String activeChannel = LoraKissCodec.DEFAULT_CROTON_CHANNEL;
     public volatile String activePhyLabel = LoraKissCodec.FCC_DTS_PRESET_LABEL;
     public volatile int bleRssi = 0;
     public volatile int lastRssi = 0;
@@ -155,20 +158,36 @@ public final class OffGridLoraEngine {
     public volatile int txCount = 0;
     public volatile int rxCount = 0;
     public volatile boolean backgroundServiceActive = false;
+    public volatile boolean uiInForeground = false;
 
     private final CopyOnWriteArrayList<ScannedNode> scannedNodes = new CopyOnWriteArrayList<>();
     private final CopyOnWriteArrayList<RadioMsg> messages = new CopyOnWriteArrayList<>();
 
     private BluetoothLeScanner scanner;
-    private BluetoothGatt gatt;
-    private BluetoothGattCharacteristic nusWriteChar;
+    private volatile BluetoothGatt gatt;
+    private volatile BluetoothGattCharacteristic nusWriteChar;
     private volatile int bleMtu = 20;
     private volatile boolean scanning = false;
     private final AtomicBoolean discoveryStarted = new AtomicBoolean(false);
+    private final AtomicBoolean servicesHandled = new AtomicBoolean(false);
     private final AtomicBoolean handshakeSent = new AtomicBoolean(false);
+    private volatile boolean cccdEnabled = false;
+    private volatile int cccdErrorRetries = 0;
     private volatile CountDownLatch writeLatch = null;
+    private volatile int lastWriteStatus = BluetoothGatt.GATT_SUCCESS;
+    private volatile int connectRetryCount = 0;
+    private volatile BluetoothDevice lastTargetDevice = null;
     private Runnable scanTimeoutTask = null;
+    private Runnable connectRetryTask = null;
     private int demoReplySeq = 0;
+
+    // Throttled Wear OS Tile updater tracking
+    private static final long TILE_UPDATE_MIN_INTERVAL_MS = 3_000L;
+    private LinkMode lastTileMode = null;
+    private int lastTilePeerCount = -1;
+    private int lastTileRssi = Integer.MIN_VALUE;
+    private long lastTileUpdateMs = 0L;
+    private boolean tileUpdatePending = false;
 
     private OffGridLoraEngine(Context ctx) {
         this.appCtx = ctx;
@@ -205,6 +224,19 @@ public final class OffGridLoraEngine {
 
     public boolean isScanning() {
         return scanning;
+    }
+
+    public void setBackgroundServiceActive(boolean active) {
+        this.backgroundServiceActive = active;
+        notifyState();
+    }
+
+    public boolean isUiInForeground() {
+        return uiInForeground;
+    }
+
+    public boolean isPhyLockedRole() {
+        return "base".equalsIgnoreCase(boardRole) || "relay".equalsIgnoreCase(boardRole);
     }
 
     public List<ScannedNode> getScannedNodesSnapshot() {
@@ -345,10 +377,27 @@ public final class OffGridLoraEngine {
         String addr = dev.getAddress();
         for (ScannedNode existing : scannedNodes) {
             if (existing.address.equals(addr)) {
+                boolean changed = false;
                 boolean moved = Math.abs(existing.shownRssi - rssi) >= 8;
                 existing.rssi = rssi;
-                if (moved) existing.shownRssi = rssi;
-                return moved;
+                if (moved) {
+                    existing.shownRssi = rssi;
+                    changed = true;
+                }
+                if (label != null && !label.isEmpty() && !label.equals(addr)
+                        && (existing.name == null || existing.name.equals(addr) || !existing.name.equals(label))) {
+                    existing.name = label;
+                    changed = true;
+                }
+                if (isRNode && !existing.isRNode) {
+                    existing.isRNode = true;
+                    changed = true;
+                }
+                if (isMesh && !existing.isMeshtastic) {
+                    existing.isMeshtastic = true;
+                    changed = true;
+                }
+                return changed;
             }
         }
         ScannedNode added = new ScannedNode(dev, label, rssi, isRNode, isMesh);
@@ -364,37 +413,64 @@ public final class OffGridLoraEngine {
 
     public void connect(ScannedNode node) {
         if (node == null || node.device == null) return;
-        bleRssi = node.rssi;
-        deviceName = node.name;
-        connect(node.device);
+        connectInternal(node.device, node.name, node.rssi, 0);
     }
 
     public void connect(BluetoothDevice dev) {
         if (dev == null) return;
+        connectInternal(dev, null, 0, 0);
+    }
+
+    private void connectInternal(BluetoothDevice dev, String preferredName, int initialBleRssi, int retryAttempt) {
+        if (dev == null) return;
         stopScanInternal();
+        cancelConnectRetry();
         closeGattOnly();
 
+        if (retryAttempt == 0) {
+            peerTable.clear();
+            lastRssi = 0;
+            lastSnr = 0f;
+            bleRssi = initialBleRssi;
+        }
         kissDecoder.reset();
         discoveryStarted.set(false);
+        servicesHandled.set(false);
         handshakeSent.set(false);
+        cccdEnabled = false;
+        cccdErrorRetries = 0;
         rnodeDetected = false;
         crotonMeshDetected = false;
+        connectedAddress = "";
         firmwareVersion = "";
         boardRole = "";
+        activeChannel = LoraKissCodec.DEFAULT_CROTON_CHANNEL;
+        activePhyLabel = LoraKissCodec.FCC_DTS_PRESET_LABEL;
         bleMtu = 20;
+        connectRetryCount = retryAttempt;
+        lastTargetDevice = dev;
 
-        String label = deviceName;
-        if (label == null || label.isEmpty() || "No LoRa Node".equals(label) || "Searching…".equals(label)) {
+        String label = preferredName;
+        if (label == null || label.trim().isEmpty()
+                || "No LoRa Node".equals(label) || "Searching…".equals(label)) {
             try { label = dev.getName(); } catch (SecurityException ignored) { label = null; }
             if (label == null || label.trim().isEmpty()) label = dev.getAddress();
-            deviceName = label;
         }
+        deviceName = label.trim();
         mode = LinkMode.CONNECTING;
-        statusText = "Connecting to " + deviceName + "…";
+        statusText = (retryAttempt > 0)
+                ? ("Retrying " + deviceName + " (" + retryAttempt + "/2)…")
+                : ("Connecting to " + deviceName + "…");
         notifyState();
 
         try {
-            gatt = dev.connectGatt(appCtx, false, gattCallback, BluetoothDevice.TRANSPORT_LE);
+            BluetoothGatt opened = dev.connectGatt(appCtx, false, gattCallback, BluetoothDevice.TRANSPORT_LE);
+            gatt = opened;
+            if (opened == null) {
+                mode = LinkMode.DISCONNECTED;
+                statusText = "Unable to open BLE GATT";
+                notifyState();
+            }
         } catch (SecurityException se) {
             mode = LinkMode.DISCONNECTED;
             statusText = "Bluetooth permission required";
@@ -406,6 +482,13 @@ public final class OffGridLoraEngine {
         }
     }
 
+    private void cancelConnectRetry() {
+        if (connectRetryTask != null) {
+            mainHandler.removeCallbacks(connectRetryTask);
+            connectRetryTask = null;
+        }
+    }
+
     private final BluetoothGattCallback gattCallback = new BluetoothGattCallback() {
         @Override
         public void onConnectionStateChange(BluetoothGatt g, int status, int newState) {
@@ -413,24 +496,50 @@ public final class OffGridLoraEngine {
                 try { g.close(); } catch (Exception ignored) {}
                 return;
             }
-            if (newState == BluetoothProfile.STATE_CONNECTED) {
+            if (newState == BluetoothProfile.STATE_CONNECTED && status == BluetoothGatt.GATT_SUCCESS) {
+                cancelConnectRetry();
+                connectRetryCount = 0;
                 statusText = "Negotiating MTU 247…";
                 notifyState();
                 boolean mtuReq = false;
                 try { mtuReq = g.requestMtu(247); } catch (Exception ignored) {}
+                final BluetoothGatt expected = g;
                 mainHandler.postDelayed(() -> {
-                    if (gatt == g && discoveryStarted.compareAndSet(false, true)) {
-                        try { g.discoverServices(); } catch (Exception ignored) {}
+                    if (gatt == expected && discoveryStarted.compareAndSet(false, true)) {
+                        try { expected.discoverServices(); } catch (Exception ignored) {}
                     }
                 }, mtuReq ? 1200L : 150L);
-            } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
+            } else if (newState == BluetoothProfile.STATE_DISCONNECTED || status != BluetoothGatt.GATT_SUCCESS) {
+                boolean wasConnecting = (mode == LinkMode.CONNECTING);
+                BluetoothDevice retryDev = lastTargetDevice;
+                String retryName = deviceName;
+                int retryBleRssi = bleRssi;
+
+                gatt = null;
                 nusWriteChar = null;
-                rnodeDetected = false;
-                crotonMeshDetected = false;
-                connectedAddress = "";
                 releaseWriteLatch();
                 try { g.close(); } catch (Exception ignored) {}
-                gatt = null;
+                rnodeDetected = false;
+                crotonMeshDetected = false;
+                cccdEnabled = false;
+                connectedAddress = "";
+
+                if (wasConnecting && status != BluetoothGatt.GATT_SUCCESS
+                        && retryDev != null && connectRetryCount < 2) {
+                    final int nextRetry = connectRetryCount + 1;
+                    connectRetryCount = nextRetry;
+                    statusText = "BLE status " + status + " · retrying (" + nextRetry + "/2)…";
+                    notifyState();
+                    cancelConnectRetry();
+                    connectRetryTask = () -> {
+                        if (mode == LinkMode.CONNECTING && lastTargetDevice == retryDev) {
+                            connectInternal(retryDev, retryName, retryBleRssi, nextRetry);
+                        }
+                    };
+                    mainHandler.postDelayed(connectRetryTask, 600L);
+                    return;
+                }
+
                 mode = LinkMode.DISCONNECTED;
                 statusText = (status == BluetoothGatt.GATT_SUCCESS)
                         ? "Disconnected"
@@ -453,26 +562,54 @@ public final class OffGridLoraEngine {
         @Override
         public void onServicesDiscovered(BluetoothGatt g, int status) {
             if (g != gatt) return;
-            BluetoothGattService nus = g.getService(UUID_NUS_SERVICE);
-            if (nus != null) {
-                nusWriteChar = nus.getCharacteristic(UUID_NUS_RX_WRITE);
-                BluetoothGattCharacteristic notifyChar = nus.getCharacteristic(UUID_NUS_TX_NOTIFY);
-                mode = LinkMode.BLE_RNODE;
-                connectedAddress = g.getDevice().getAddress();
-                statusText = "Linked · " + deviceName;
-                pushMessage(new RadioMsg(RadioMsg.Direction.SYS, "Radio",
-                        "BLE Heltec V4 linked (" + deviceName + ", MTU " + bleMtu + ")", bleRssi, 0f,
-                        System.currentTimeMillis(), false));
-                enableNotificationsWithRetry(g, notifyChar, 0);
-                // Safety watchdog: re-subscribe + re-probe DETECT if no ACK within 3s
-                mainHandler.postDelayed(() -> {
-                    if (gatt == g && mode == LinkMode.BLE_RNODE && !rnodeDetected) {
-                        enableNotificationsWithRetry(g, notifyChar, 0);
-                        writeRawKiss(LoraKissCodec.buildRNodeDetectFrame());
-                    }
-                }, 3000L);
+            if (status != BluetoothGatt.GATT_SUCCESS) {
+                closeGattOnly();
+                mode = LinkMode.DISCONNECTED;
+                connectedAddress = "";
+                statusText = "Service discovery failed (" + status + ")";
                 notifyState();
                 return;
+            }
+            if (!servicesHandled.compareAndSet(false, true)) {
+                return;
+            }
+
+            BluetoothGattService nus = g.getService(UUID_NUS_SERVICE);
+            if (nus != null) {
+                BluetoothGattCharacteristic writeChar = nus.getCharacteristic(UUID_NUS_RX_WRITE);
+                BluetoothGattCharacteristic notifyChar = nus.getCharacteristic(UUID_NUS_TX_NOTIFY);
+                if (writeChar != null) {
+                    nusWriteChar = writeChar;
+                    mode = LinkMode.BLE_RNODE;
+                    connectedAddress = g.getDevice().getAddress();
+                    statusText = "Linked · " + deviceName;
+                    pushMessage(new RadioMsg(RadioMsg.Direction.SYS, "Radio",
+                            "BLE Heltec V4 linked (" + deviceName + ", MTU " + bleMtu + ")", bleRssi, 0f,
+                            System.currentTimeMillis(), false));
+                    enableNotificationsWithRetry(g, notifyChar, 0);
+                    // Safety watchdog: avoid GATT collision, probe DETECT + CROTON_INFO
+                    final BluetoothGatt expected = g;
+                    mainHandler.postDelayed(() -> {
+                        if (gatt != expected || mode != LinkMode.BLE_RNODE) return;
+                        if (!rnodeDetected) {
+                            if (!cccdEnabled) {
+                                enableNotificationsWithRetry(expected, notifyChar, 0);
+                                mainHandler.postDelayed(() -> {
+                                    if (gatt == expected && mode == LinkMode.BLE_RNODE && !rnodeDetected) {
+                                        writeRawKiss(LoraKissCodec.buildRNodeDetectFrame());
+                                        writeRawKiss(LoraKissCodec.buildCrotonInfoRequestFrame());
+                                    }
+                                }, 300L);
+                            } else {
+                                writeRawKiss(LoraKissCodec.buildRNodeDetectFrame());
+                                writeRawKiss(LoraKissCodec.buildCrotonInfoRequestFrame());
+                            }
+                        } else if (!crotonMeshDetected) {
+                            writeRawKiss(LoraKissCodec.buildCrotonInfoRequestFrame());
+                        }
+                    }, 3000L);
+                    return;
+                }
             }
 
             BluetoothGattService mesh = g.getService(UUID_MESH_SERVICE);
@@ -484,29 +621,44 @@ public final class OffGridLoraEngine {
                         "Meshtastic BLE node verified (" + deviceName + "). Flash RNode/Croton FW for KISS chat.",
                         bleRssi, 0f, System.currentTimeMillis(), false));
                 try { g.readRemoteRssi(); } catch (Exception ignored) {}
-                notifyState();
                 return;
             }
 
+            closeGattOnly();
+            mode = LinkMode.DISCONNECTED;
+            connectedAddress = "";
             statusText = "No RNode or Meshtastic GATT service";
             pushMessage(new RadioMsg(RadioMsg.Direction.SYS, "Radio",
                     "Connected to " + deviceName + " but no Nordic UART or Meshtastic service found.",
                     0, 0f, System.currentTimeMillis(), false));
-            notifyState();
         }
 
         @Override
         public void onDescriptorWrite(BluetoothGatt g, BluetoothGattDescriptor descriptor, int status) {
             if (g != gatt) return;
-            if (status != BluetoothGatt.GATT_SUCCESS && descriptor != null) {
-                mainHandler.postDelayed(() -> enableNotificationsWithRetry(g, descriptor.getCharacteristic(), 1), 250L);
+            if (status == BluetoothGatt.GATT_SUCCESS) {
+                cccdEnabled = true;
+                cccdErrorRetries = 0;
+                triggerHandshakeOnce(g);
                 return;
             }
-            triggerHandshakeOnce();
+            if (descriptor != null && cccdErrorRetries < 5) {
+                final int retry = ++cccdErrorRetries;
+                final BluetoothGatt expected = g;
+                mainHandler.postDelayed(() -> {
+                    if (gatt == expected && mode == LinkMode.BLE_RNODE && !cccdEnabled) {
+                        enableNotificationsWithRetry(expected, descriptor.getCharacteristic(), retry);
+                    }
+                }, 250L);
+                return;
+            }
+            triggerHandshakeOnce(g);
         }
 
         @Override
         public void onCharacteristicWrite(BluetoothGatt g, BluetoothGattCharacteristic characteristic, int status) {
+            if (g != gatt) return;
+            lastWriteStatus = status;
             releaseWriteLatch();
         }
 
@@ -533,15 +685,21 @@ public final class OffGridLoraEngine {
         }
     };
 
-    private void enableNotificationsWithRetry(BluetoothGatt g, BluetoothGattCharacteristic notifyChar, int attempt) {
-        if (g == null || g != gatt || notifyChar == null) {
-            triggerHandshakeOnce();
+    private void enableNotificationsWithRetry(final BluetoothGatt g,
+                                              final BluetoothGattCharacteristic notifyChar,
+                                              final int attempt) {
+        if (g == null || g != gatt) return;
+        if (notifyChar == null) {
+            triggerHandshakeOnce(g);
             return;
         }
-        g.setCharacteristicNotification(notifyChar, true);
+        try {
+            g.setCharacteristicNotification(notifyChar, true);
+        } catch (Exception ignored) {}
         BluetoothGattDescriptor cccd = notifyChar.getDescriptor(UUID_CCCD);
         if (cccd == null) {
-            triggerHandshakeOnce();
+            cccdEnabled = true;
+            triggerHandshakeOnce(g);
             return;
         }
         boolean accepted;
@@ -555,16 +713,26 @@ public final class OffGridLoraEngine {
         } catch (Exception e) {
             accepted = false;
         }
+        final BluetoothGatt expected = g;
         if (accepted) {
-            mainHandler.postDelayed(this::triggerHandshakeOnce, 650L);
+            mainHandler.postDelayed(() -> {
+                if (gatt == expected) {
+                    triggerHandshakeOnce(expected);
+                }
+            }, 650L);
         } else if (attempt < 5) {
-            mainHandler.postDelayed(() -> enableNotificationsWithRetry(g, notifyChar, attempt + 1), 250L);
+            mainHandler.postDelayed(() -> {
+                if (gatt == expected && !cccdEnabled) {
+                    enableNotificationsWithRetry(expected, notifyChar, attempt + 1);
+                }
+            }, 250L);
         } else {
-            triggerHandshakeOnce();
+            triggerHandshakeOnce(expected);
         }
     }
 
-    private void triggerHandshakeOnce() {
+    private void triggerHandshakeOnce(BluetoothGatt expected) {
+        if (expected == null || gatt != expected) return;
         if (mode == LinkMode.BLE_RNODE && handshakeSent.compareAndSet(false, true)) {
             writeRawKiss(LoraKissCodec.buildRNodeDetectFrame());
             writeRawKiss(LoraKissCodec.buildCrotonInfoRequestFrame());
@@ -576,13 +744,26 @@ public final class OffGridLoraEngine {
     }
 
     private void disconnectInternal(boolean notify) {
+        boolean wasDemo = (mode == LinkMode.DEMO);
         stopScanInternal();
+        cancelConnectRetry();
         closeGattOnly();
+        lastTargetDevice = null;
+        connectRetryCount = 0;
+        if (wasDemo) {
+            peerTable.clear();
+            lastRssi = 0;
+            lastSnr = 0f;
+            bleRssi = 0;
+        }
         rnodeDetected = false;
         crotonMeshDetected = false;
+        cccdEnabled = false;
+        cccdErrorRetries = 0;
         connectedAddress = "";
         firmwareVersion = "";
         boardRole = "";
+        activeChannel = LoraKissCodec.DEFAULT_CROTON_CHANNEL;
         mode = LinkMode.DISCONNECTED;
         deviceName = "No LoRa Node";
         statusText = "Disconnected";
@@ -590,12 +771,13 @@ public final class OffGridLoraEngine {
     }
 
     private void closeGattOnly() {
-        releaseWriteLatch();
         BluetoothGatt old = gatt;
         gatt = null;
         nusWriteChar = null;
+        releaseWriteLatch();
         if (old != null) {
-            try { old.disconnect(); old.close(); } catch (Exception ignored) {}
+            try { old.disconnect(); } catch (Exception ignored) {}
+            try { old.close(); } catch (Exception ignored) {}
         }
     }
 
@@ -636,7 +818,6 @@ public final class OffGridLoraEngine {
         pushMessage(new RadioMsg(RadioMsg.Direction.SYS, "Demo",
                 "Loopback radio ready (" + LoraKissCodec.FCC_DTS_PRESET_LABEL + "). Tap Ping or send a message!",
                 lastRssi, lastSnr, now, false));
-        notifyState();
     }
 
     // ------------------------------------------------------------------ Outgoing LoRa TX
@@ -673,15 +854,13 @@ public final class OffGridLoraEngine {
                 byte[] block = LoraKissCodec.buildRxStatAndDataBlock(simRssi, simSnr, pkt);
                 feedInChunks(block, 20);
             }, 650L);
-            notifyState();
             return true;
         }
 
         byte[] payload = crotonMeshDetected
-                ? LoraKissCodec.encodeReticulumChatPacket(LoraKissCodec.DEFAULT_CROTON_CHANNEL, callsign, clean)
+                ? LoraKissCodec.encodeReticulumChatPacket(activeChannel, callsign, clean)
                 : LoraKissCodec.encodeChatPacket(callsign, clean);
         writeRawKiss(LoraKissCodec.wrapKissFrame(LoraKissCodec.CMD_DATA, payload));
-        notifyState();
         return true;
     }
 
@@ -692,8 +871,9 @@ public final class OffGridLoraEngine {
             return false;
         }
         if (mode == LinkMode.BLE_MESHTASTIC) {
-            if (gatt != null) {
-                try { gatt.readRemoteRssi(); } catch (Exception ignored) {}
+            BluetoothGatt g = gatt;
+            if (g != null) {
+                try { g.readRemoteRssi(); } catch (Exception ignored) {}
             }
             pushMessage(new RadioMsg(RadioMsg.Direction.SYS, "Mesh",
                     "Meshtastic BLE link alive (" + bleRssi + " dBm)", bleRssi, 0f, System.currentTimeMillis(), true));
@@ -714,23 +894,21 @@ public final class OffGridLoraEngine {
                 byte[] block = LoraKissCodec.buildRxStatAndDataBlock(simRssi, simSnr, pkt);
                 feedInChunks(block, 20);
             }, 550L);
-            notifyState();
             return true;
         }
 
         writeRawKiss(LoraKissCodec.buildRNodeDetectFrame());
         if (crotonMeshDetected) {
             byte[] beacon = LoraKissCodec.encodeReticulumPeerBeacon(
-                    LoraKissCodec.DEFAULT_CROTON_CHANNEL, callsign, "OffGrid-Watch");
+                    activeChannel, callsign, "OffGrid-Watch");
             byte[] ping = LoraKissCodec.encodeReticulumPingPacket(
-                    LoraKissCodec.DEFAULT_CROTON_CHANNEL, callsign);
+                    activeChannel, callsign);
             writeRawKiss(LoraKissCodec.wrapKissFrame(LoraKissCodec.CMD_DATA, beacon));
             writeRawKiss(LoraKissCodec.wrapKissFrame(LoraKissCodec.CMD_DATA, ping));
         } else {
             byte[] ping = LoraKissCodec.encodePingPacket(callsign);
             writeRawKiss(LoraKissCodec.wrapKissFrame(LoraKissCodec.CMD_DATA, ping));
         }
-        notifyState();
         return true;
     }
 
@@ -740,10 +918,15 @@ public final class OffGridLoraEngine {
             activePhyLabel = LoraKissCodec.FCC_DTS_PRESET_LABEL;
             pushMessage(new RadioMsg(RadioMsg.Direction.SYS, "PHY",
                     "Applied " + LoraKissCodec.FCC_DTS_PRESET_LABEL, lastRssi, lastSnr, System.currentTimeMillis(), false));
-            notifyState();
             return true;
         }
         if (mode != LinkMode.BLE_RNODE) return false;
+        if (isPhyLockedRole()) {
+            pushMessage(new RadioMsg(RadioMsg.Direction.SYS, "PHY",
+                    "Warning: '" + boardRole + "' node PHY is firmware-locked; KISS preset skipped.",
+                    lastRssi, lastSnr, System.currentTimeMillis(), false));
+            return false;
+        }
         writeRawKiss(LoraKissCodec.buildFccDtsConfigFrames());
         activePhyLabel = LoraKissCodec.FCC_DTS_PRESET_LABEL;
         pushMessage(new RadioMsg(RadioMsg.Direction.SYS, "PHY",
@@ -751,7 +934,6 @@ public final class OffGridLoraEngine {
         mainHandler.postDelayed(() -> {
             if (mode == LinkMode.BLE_RNODE) writeRawKiss(LoraKissCodec.buildCrotonInfoRequestFrame());
         }, 500L);
-        notifyState();
         return true;
     }
 
@@ -764,13 +946,16 @@ public final class OffGridLoraEngine {
             for (int off = 0; off < framed.length; off += step) {
                 BluetoothGatt g = gatt;
                 BluetoothGattCharacteristic ch = nusWriteChar;
-                if (g == null || ch == null || mode != LinkMode.BLE_RNODE) break;
+                if (g == null || ch == null || mode != LinkMode.BLE_RNODE) return;
                 byte[] slice = Arrays.copyOfRange(framed, off, Math.min(framed.length, off + step));
                 int writeType = ((ch.getProperties() & BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE) != 0)
                         ? BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE
                         : BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT;
+                boolean chunkOk = false;
                 for (int attempt = 0; attempt < 3; attempt++) {
+                    if (gatt != g || nusWriteChar == null || mode != LinkMode.BLE_RNODE) return;
                     CountDownLatch latch = new CountDownLatch(1);
+                    lastWriteStatus = -1;
                     writeLatch = latch;
                     boolean accepted;
                     try {
@@ -782,15 +967,23 @@ public final class OffGridLoraEngine {
                             accepted = g.writeCharacteristic(ch);
                         }
                         if (accepted) {
-                            latch.await(200L, TimeUnit.MILLISECONDS);
-                            break;
+                            boolean signaled = latch.await(300L, TimeUnit.MILLISECONDS);
+                            if (gatt != g || mode != LinkMode.BLE_RNODE) return;
+                            if (signaled && lastWriteStatus == BluetoothGatt.GATT_SUCCESS) {
+                                chunkOk = true;
+                                break;
+                            }
                         }
-                        Thread.sleep(25L);
+                        Thread.sleep(30L);
                     } catch (Exception ignored) {
-                        break;
+                        return;
                     } finally {
                         writeLatch = null;
                     }
+                }
+                if (!chunkOk) {
+                    // Abort remaining slices so we never transmit a corrupt partial KISS frame
+                    return;
                 }
             }
         });
@@ -808,13 +1001,13 @@ public final class OffGridLoraEngine {
         List<LoraKissCodec.KissFrame> frames = kissDecoder.feed(data, offset, len);
         if (frames.isEmpty()) return;
 
-        boolean changed = false;
+        boolean needNotify = false;
         for (LoraKissCodec.KissFrame f : frames) {
             if (f.cmd == LoraKissCodec.CMD_DETECT && f.payload.length >= 1
                     && f.payload[0] == LoraKissCodec.DETECT_RESP) {
                 rnodeDetected = true;
                 statusText = "RNode ACK · " + deviceName;
-                changed = true;
+                needNotify = true;
             } else if (f.cmd == LoraKissCodec.CMD_CROTON_INFO && f.payload.length > 0) {
                 crotonMeshDetected = true;
                 rnodeDetected = true;
@@ -824,50 +1017,57 @@ public final class OffGridLoraEngine {
                 String role = info.get("role");
                 if (fw != null && !fw.isEmpty()) firmwareVersion = fw;
                 if (role != null && !role.isEmpty()) boardRole = role;
+                activeChannel = LoraKissCodec.normalizeAspect(info.get("channel"));
                 String phy = formatBoardPhy(info);
                 if (phy != null) activePhyLabel = phy;
                 statusText = "V4 " + (firmwareVersion.isEmpty() ? "RNode" : firmwareVersion) + " ready";
-                changed = true;
+                needNotify = true;
             } else if (f.cmd == LoraKissCodec.CMD_STAT_RSSI && f.payload.length >= 1) {
                 lastRssi = LoraKissCodec.decodeRssiDbm(f.payload[0]);
-                changed = true;
+                needNotify = true;
             } else if (f.cmd == LoraKissCodec.CMD_STAT_SNR && f.payload.length >= 1) {
                 lastSnr = LoraKissCodec.decodeSnrDb(f.payload[0]);
-                changed = true;
+                needNotify = true;
             } else if (f.cmd == LoraKissCodec.CMD_DATA && f.payload.length > 0) {
                 rxCount++;
-                handleIncomingDataPayload(f.payload);
-                changed = true;
+                if (handleIncomingDataPayload(f.payload)) {
+                    needNotify = false; // pushMessageAndNotifyRx already triggers state & Tile updates
+                } else {
+                    needNotify = true;
+                }
             }
         }
-        if (changed) notifyState();
+        if (needNotify) notifyState();
     }
 
-    private void handleIncomingDataPayload(byte[] payload) {
-        LoraKissCodec.DecodedPacket pkt = LoraKissCodec.decodePayload(payload);
-        if (pkt == null) return;
+    /** Returns true if it pushed a message & already notified listeners, false otherwise. */
+    private boolean handleIncomingDataPayload(byte[] payload) {
+        LoraKissCodec.DecodedPacket pkt = LoraKissCodec.decodePayload(payload, activeChannel, callsign);
+        if (pkt == null) return false;
         long now = System.currentTimeMillis();
 
         if (pkt.kind == LoraKissCodec.PacketKind.PEER_BEACON) {
             peerTable.record(pkt.sender, pkt.text, lastRssi, lastSnr, now, callsign);
-            return;
+            return false;
         }
         if (pkt.kind == LoraKissCodec.PacketKind.PING) {
             peerTable.record(pkt.sender, pkt.reticulumWrapped ? "V4 Mesh" : "LoRa", lastRssi, lastSnr, now, callsign);
             RadioMsg msg = new RadioMsg(RadioMsg.Direction.RX, pkt.sender,
                     pkt.text.isEmpty() ? "Ping received" : pkt.text, lastRssi, lastSnr, now, true);
             pushMessageAndNotifyRx(msg);
-            return;
+            return true;
         }
         if (pkt.kind == LoraKissCodec.PacketKind.CHAT) {
             peerTable.record(pkt.sender, pkt.reticulumWrapped ? "V4 Mesh" : "LoRa", lastRssi, lastSnr, now, callsign);
-            RadioMsg msg = new RadioMsg(RadioMsg.Direction.RX, pkt.sender, pkt.text, lastRssi, lastSnr, now, false);
+            String body = pkt.isDirectMessage() ? ("[DM] " + pkt.text) : pkt.text;
+            RadioMsg msg = new RadioMsg(RadioMsg.Direction.RX, pkt.sender, body, lastRssi, lastSnr, now, false);
             pushMessageAndNotifyRx(msg);
-            return;
+            return true;
         }
         // Plain UTF-8 fallback
         RadioMsg msg = new RadioMsg(RadioMsg.Direction.RX, pkt.sender, pkt.text, lastRssi, lastSnr, now, false);
         pushMessageAndNotifyRx(msg);
+        return true;
     }
 
     private static String formatBoardPhy(Map<String, String> info) {
@@ -908,6 +1108,7 @@ public final class OffGridLoraEngine {
         while (messages.size() > MAX_MESSAGES) {
             messages.remove(messages.size() - 1);
         }
+        maybeRequestTileUpdate();
         for (Listener l : listeners) {
             mainHandler.post(() -> {
                 l.onIncomingRadioMessage(msg);
@@ -917,8 +1118,49 @@ public final class OffGridLoraEngine {
     }
 
     private void notifyState() {
+        maybeRequestTileUpdate();
         for (Listener l : listeners) {
             mainHandler.post(l::onLoraStateChanged);
         }
+    }
+
+    private synchronized void maybeRequestTileUpdate() {
+        LinkMode curMode = mode;
+        int curPeers = peerTable.size();
+        int curRssi = (curMode == LinkMode.BLE_MESHTASTIC) ? bleRssi : lastRssi;
+        boolean modeChanged = (curMode != lastTileMode);
+        boolean peersChanged = (curPeers != lastTilePeerCount);
+        boolean rssiChanged = (curRssi != lastTileRssi);
+        if (!modeChanged && !peersChanged && !rssiChanged) return;
+
+        long now = System.currentTimeMillis();
+        long elapsed = now - lastTileUpdateMs;
+        if (modeChanged || elapsed >= TILE_UPDATE_MIN_INTERVAL_MS) {
+            dispatchTileUpdateNow(curMode, curPeers, curRssi, now);
+        } else if (!tileUpdatePending) {
+            tileUpdatePending = true;
+            long delay = TILE_UPDATE_MIN_INTERVAL_MS - elapsed;
+            mainHandler.postDelayed(() -> {
+                synchronized (OffGridLoraEngine.this) {
+                    tileUpdatePending = false;
+                    LinkMode m = mode;
+                    int p = peerTable.size();
+                    int r = (m == LinkMode.BLE_MESHTASTIC) ? bleRssi : lastRssi;
+                    if (m != lastTileMode || p != lastTilePeerCount || r != lastTileRssi) {
+                        dispatchTileUpdateNow(m, p, r, System.currentTimeMillis());
+                    }
+                }
+            }, delay);
+        }
+    }
+
+    private void dispatchTileUpdateNow(LinkMode curMode, int curPeers, int curRssi, long now) {
+        lastTileMode = curMode;
+        lastTilePeerCount = curPeers;
+        lastTileRssi = curRssi;
+        lastTileUpdateMs = now;
+        try {
+            TileService.getUpdater(appCtx).requestUpdate(OffGridTileService.class);
+        } catch (Throwable ignored) {}
     }
 }

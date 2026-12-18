@@ -1,5 +1,6 @@
 package com.iwearlink.offgrid;
 
+import android.Manifest;
 import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
@@ -7,6 +8,7 @@ import android.app.PendingIntent;
 import android.app.Service;
 import android.content.Context;
 import android.content.Intent;
+import android.content.pm.PackageManager;
 import android.content.pm.ServiceInfo;
 import android.os.Build;
 import android.os.IBinder;
@@ -35,17 +37,33 @@ public final class LoraLinkService extends Service implements OffGridLoraEngine.
     private Vibrator vibrator;
     private int msgSeq = 0;
 
-    public static void start(Context ctx) {
+    public static boolean hasForegroundBtPermission(Context ctx) {
+        if (ctx == null) return false;
+        if (Build.VERSION.SDK_INT >= 31) {
+            return ctx.checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT)
+                    == PackageManager.PERMISSION_GRANTED;
+        }
+        return true;
+    }
+
+    public static boolean start(Context ctx) {
+        if (!hasForegroundBtPermission(ctx)) return false;
         Intent i = new Intent(ctx, LoraLinkService.class);
         i.setAction(ACTION_START);
-        if (Build.VERSION.SDK_INT >= 26) ctx.startForegroundService(i);
-        else ctx.startService(i);
+        try {
+            if (Build.VERSION.SDK_INT >= 26) ctx.startForegroundService(i);
+            else ctx.startService(i);
+            return true;
+        } catch (SecurityException | IllegalStateException e) {
+            return false;
+        }
     }
 
     public static void stop(Context ctx) {
-        Intent i = new Intent(ctx, LoraLinkService.class);
-        i.setAction(ACTION_STOP);
-        ctx.startService(i);
+        if (ctx == null) return;
+        try {
+            ctx.stopService(new Intent(ctx, LoraLinkService.class));
+        } catch (Exception ignored) {}
     }
 
     @Override
@@ -60,29 +78,49 @@ public final class LoraLinkService extends Service implements OffGridLoraEngine.
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
-        String action = (intent != null && intent.getAction() != null) ? intent.getAction() : ACTION_START;
+        if (intent == null) {
+            stopSelf();
+            return START_NOT_STICKY;
+        }
+        String action = (intent.getAction() != null) ? intent.getAction() : ACTION_START;
         if (ACTION_STOP.equals(action)) {
-            engine.backgroundServiceActive = false;
-            stopForeground(true);
+            try {
+                stopForeground(STOP_FOREGROUND_REMOVE);
+            } catch (Exception ignored) {}
+            engine.setBackgroundServiceActive(false);
+            stopSelf();
+            return START_NOT_STICKY;
+        }
+        if (!hasForegroundBtPermission(this)) {
+            engine.setBackgroundServiceActive(false);
             stopSelf();
             return START_NOT_STICKY;
         }
 
-        engine.backgroundServiceActive = true;
         Notification ongoing = buildOngoingNotification();
-        if (Build.VERSION.SDK_INT >= 29) {
-            startForeground(SERVICE_NOTIF_ID, ongoing, ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE);
-        } else {
-            startForeground(SERVICE_NOTIF_ID, ongoing);
+        try {
+            if (Build.VERSION.SDK_INT >= 29) {
+                startForeground(SERVICE_NOTIF_ID, ongoing, ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE);
+            } else {
+                startForeground(SERVICE_NOTIF_ID, ongoing);
+            }
+        } catch (SecurityException | IllegalStateException e) {
+            engine.setBackgroundServiceActive(false);
+            stopSelf();
+            return START_NOT_STICKY;
         }
-        return START_STICKY;
+        engine.setBackgroundServiceActive(true);
+        return START_NOT_STICKY;
     }
 
     @Override
     public void onDestroy() {
+        try {
+            stopForeground(STOP_FOREGROUND_REMOVE);
+        } catch (Exception ignored) {}
         if (engine != null) {
-            engine.backgroundServiceActive = false;
             engine.removeListener(this);
+            engine.setBackgroundServiceActive(false);
         }
         super.onDestroy();
     }
@@ -102,6 +140,7 @@ public final class LoraLinkService extends Service implements OffGridLoraEngine.
     @Override
     public void onIncomingRadioMessage(OffGridLoraEngine.RadioMsg msg) {
         if (msg == null || msg.direction != OffGridLoraEngine.RadioMsg.Direction.RX) return;
+        if (engine != null && engine.isUiInForeground()) return;
         vibrateCrisp();
         postIncomingMessageNotification(msg);
     }

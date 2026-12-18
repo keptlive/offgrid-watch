@@ -159,6 +159,96 @@ public final class LoraKissTest {
         check("WATCH".equals(LoraKissCodec.sanitizeCallsign("   ")), "blank callsign defaults to WATCH");
         check("K2XYZ".equals(LoraKissCodec.sanitizeCallsign("K2:X|Y;Z")), "special wire separators stripped");
 
+        // 10. Regression: Oversized KISS frame (> MAX_FRAME_BYTES) discarded whole, recovery on next FEND
+        byte[] exactMax = new byte[LoraKissCodec.MAX_FRAME_BYTES];
+        Arrays.fill(exactMax, (byte) 'A');
+        byte[] tooBig = new byte[LoraKissCodec.MAX_FRAME_BYTES + 1];
+        Arrays.fill(tooBig, (byte) 'B');
+        byte[] tooBigEscaped = new byte[LoraKissCodec.MAX_FRAME_BYTES + 1];
+        Arrays.fill(tooBigEscaped, (byte) 'C');
+        tooBigEscaped[LoraKissCodec.MAX_FRAME_BYTES] = LoraKissCodec.FEND; // escaped byte pushes over max
+
+        dec.reset();
+        List<LoraKissCodec.KissFrame> exactRes = dec.feed(LoraKissCodec.wrapKissFrame(LoraKissCodec.CMD_DATA, exactMax));
+        check(exactRes.size() == 1 && exactRes.get(0).payload.length == LoraKissCodec.MAX_FRAME_BYTES,
+                "exact MAX_FRAME_BYTES frame accepted");
+
+        ByteArrayOutputStream overStream = new ByteArrayOutputStream();
+        byte[] badFrame1 = LoraKissCodec.wrapKissFrame(LoraKissCodec.CMD_DATA, tooBig);
+        byte[] badFrame2 = LoraKissCodec.wrapKissFrame(LoraKissCodec.CMD_DATA, tooBigEscaped);
+        byte[] goodAfter = LoraKissCodec.wrapKissFrame(LoraKissCodec.CMD_DATA, LoraKissCodec.encodePingPacket("Recover-1"));
+        overStream.write(badFrame1, 0, badFrame1.length);
+        overStream.write(badFrame2, 0, badFrame2.length);
+        overStream.write(goodAfter, 0, goodAfter.length);
+        dec.reset();
+        List<LoraKissCodec.KissFrame> afterOver = dec.feed(overStream.toByteArray());
+        check(afterOver.size() == 1, "oversized KISS frames discarded whole, got " + afterOver.size());
+        LoraKissCodec.DecodedPacket recovered = LoraKissCodec.decodePayload(afterOver.get(0).payload);
+        check(recovered != null && recovered.kind == LoraKissCodec.PacketKind.PING
+                && "Recover-1".equals(recovered.sender), "valid frame after oversized KISS drop decodes cleanly");
+
+        // 11. Regression: Non-chat Reticulum destinations (loramidi.range.*, loramidi.voice.*) return null
+        byte[] rangePkt = LoraKissCodec.encodeReticulumPlainPacket(
+                LoraKissCodec.plainDestinationHash("loramidi.range.croton"),
+                "RNG:142.5m".getBytes(StandardCharsets.UTF_8));
+        byte[] voicePkt = LoraKissCodec.encodeReticulumPlainPacket(
+                LoraKissCodec.plainDestinationHash("loramidi.voice.croton"),
+                "VOICE:CODEC2:FRAME".getBytes(StandardCharsets.UTF_8));
+        check(LoraKissCodec.decodePayload(rangePkt, "croton") == null,
+                "non-chat loramidi.range.* Reticulum packet returns null");
+        check(LoraKissCodec.decodePayload(voicePkt, "croton") == null,
+                "non-chat loramidi.voice.* Reticulum packet returns null");
+
+        // 12. Regression: Croton E2EE CE / KA / KQ control envelopes on chat destination are ignored
+        byte[] chatDest = LoraKissCodec.crotonChatDest("croton");
+        byte[] cePkt = LoraKissCodec.encodeReticulumPlainPacket(chatDest,
+                "CE\u0001\u0002cipherpayload1234567890".getBytes(StandardCharsets.UTF_8));
+        byte[] kaPkt = LoraKissCodec.encodeReticulumPlainPacket(chatDest,
+                "KA:Base-V4:pubkey-hex-0123456789".getBytes(StandardCharsets.UTF_8));
+        byte[] kqPkt = LoraKissCodec.encodeReticulumPlainPacket(chatDest,
+                "KQ:WATCH:request-key".getBytes(StandardCharsets.UTF_8));
+        check(LoraKissCodec.decodePayload(cePkt, "croton") == null, "CE E2EE packet ignored");
+        check(LoraKissCodec.decodePayload(kaPkt, "croton") == null, "KA key-announce packet ignored");
+        check(LoraKissCodec.decodePayload(kqPkt, "croton") == null, "KQ key-query packet ignored");
+
+        // 13. Regression: Custom activeChannel match & cross-channel isolation
+        byte[] summitChat = LoraKissCodec.encodeReticulumChatPacket("Summit-9", "Peak-V4", "On summit channel");
+        byte[] summitBeacon = LoraKissCodec.encodeReticulumPeerBeacon("Summit-9", "Peak-V4", "Base");
+        check(LoraKissCodec.decodePayload(summitChat, "croton") == null,
+                "custom channel chat ignored on default croton channel");
+        check(LoraKissCodec.decodePayload(summitBeacon, "croton") == null,
+                "custom channel peer beacon ignored on default croton channel");
+        LoraKissCodec.DecodedPacket summitDec = LoraKissCodec.decodePayload(summitChat, "summit-9");
+        check(summitDec != null && summitDec.kind == LoraKissCodec.PacketKind.CHAT
+                && "Peak-V4".equals(summitDec.sender) && "On summit channel".equals(summitDec.text),
+                "custom activeChannel chat decodes cleanly");
+        LoraKissCodec.DecodedPacket summitBeaconDec = LoraKissCodec.decodePayload(summitBeacon, "SUMMIT-9");
+        check(summitBeaconDec != null && summitBeaconDec.kind == LoraKissCodec.PacketKind.PEER_BEACON
+                && "Peak-V4".equals(summitBeaconDec.sender), "custom activeChannel beacon decodes cleanly");
+
+        // 14. Regression: DM target preserved & optional ownCallsign filtering
+        byte[] dmPkt = LoraKissCodec.encodeReticulumChatPacket("croton", "Base-V4", "WATCH", "Meet at ridge");
+        LoraKissCodec.DecodedPacket dmNoFilter = LoraKissCodec.decodePayload(dmPkt, "croton");
+        check(dmNoFilter != null && dmNoFilter.kind == LoraKissCodec.PacketKind.CHAT
+                && "Base-V4".equals(dmNoFilter.sender)
+                && "WATCH".equals(dmNoFilter.target)
+                && dmNoFilter.isDirectMessage()
+                && "Meet at ridge".equals(dmNoFilter.text), "DM target decoded and preserved");
+        LoraKissCodec.DecodedPacket dmForMe = LoraKissCodec.decodePayload(dmPkt, "croton", "watch");
+        check(dmForMe != null && "WATCH".equals(dmForMe.target) && "Meet at ridge".equals(dmForMe.text),
+                "DM addressed to ownCallsign passes case-insensitive filter");
+        check(LoraKissCodec.decodePayload(dmPkt, "croton", "OTHER") == null,
+                "DM addressed to another callsign filtered out when ownCallsign provided");
+        LoraKissCodec.DecodedPacket bcastWithOwn = LoraKissCodec.decodePayload(rnsChat, "croton", "OTHER");
+        check(bcastWithOwn != null && !bcastWithOwn.isDirectMessage() && "".equals(bcastWithOwn.target),
+                "broadcast chat passes when ownCallsign provided");
+
+        // 15. Regression: Plain UTF-8 starting with 'H' (>= 35 bytes) not falsely dropped as Reticulum
+        String longH = "Hello everyone on plain RNode text channel 918.5 MHz!";
+        LoraKissCodec.DecodedPacket plainLongH = LoraKissCodec.decodePayload(longH.getBytes(StandardCharsets.UTF_8));
+        check(plainLongH != null && plainLongH.kind == LoraKissCodec.PacketKind.RAW_TEXT
+                && longH.equals(plainLongH.text), "long plain UTF-8 starting with 'H' decodes cleanly");
+
         System.out.println("OFFGRID_LORA_KISS_VERIFIED checks=" + checks);
     }
 }

@@ -175,6 +175,7 @@ public final class LoraKissCodec {
     public static final class KissDecoder {
         private boolean inFrame = false;
         private boolean escaped = false;
+        private boolean overflow = false;
         private int cmd = -1;
         private final ByteArrayOutputStream buf = new ByteArrayOutputStream();
 
@@ -191,11 +192,12 @@ public final class LoraKissCodec {
             for (int i = Math.max(0, offset); i < end; i++) {
                 byte b = chunk[i];
                 if (b == FEND) {
-                    if (inFrame && cmd >= 0) {
+                    if (inFrame && cmd >= 0 && !overflow) {
                         frames.add(new KissFrame((byte) cmd, buf.toByteArray()));
                     }
                     inFrame = true;
                     escaped = false;
+                    overflow = false;
                     cmd = -1;
                     buf.reset();
                     continue;
@@ -209,6 +211,7 @@ public final class LoraKissCodec {
                 }
                 if (escaped) {
                     escaped = false;
+                    if (overflow) continue;
                     if (buf.size() < MAX_FRAME_BYTES) {
                         if (b == TFEND) {
                             buf.write(FEND & 0xFF);
@@ -217,11 +220,17 @@ public final class LoraKissCodec {
                         } else {
                             buf.write(b & 0xFF);
                         }
+                    } else {
+                        overflow = true;
                     }
                 } else if (b == FESC) {
                     escaped = true;
-                } else if (buf.size() < MAX_FRAME_BYTES) {
-                    buf.write(b & 0xFF);
+                } else if (!overflow) {
+                    if (buf.size() < MAX_FRAME_BYTES) {
+                        buf.write(b & 0xFF);
+                    } else {
+                        overflow = true;
+                    }
                 }
             }
             return frames;
@@ -230,6 +239,7 @@ public final class LoraKissCodec {
         public synchronized void reset() {
             inFrame = false;
             escaped = false;
+            overflow = false;
             cmd = -1;
             buf.reset();
         }
@@ -247,14 +257,24 @@ public final class LoraKissCodec {
     public static final class DecodedPacket {
         public final PacketKind kind;
         public final String sender;
+        public final String target;
         public final String text;
         public final boolean reticulumWrapped;
 
         public DecodedPacket(PacketKind kind, String sender, String text, boolean reticulumWrapped) {
+            this(kind, sender, "", text, reticulumWrapped);
+        }
+
+        public DecodedPacket(PacketKind kind, String sender, String target, String text, boolean reticulumWrapped) {
             this.kind = kind;
             this.sender = (sender == null || sender.isEmpty()) ? "Node" : sender;
+            this.target = (target == null) ? "" : target.trim();
             this.text = (text == null) ? "" : text;
             this.reticulumWrapped = reticulumWrapped;
+        }
+
+        public boolean isDirectMessage() {
+            return !target.isEmpty() && !"*".equals(target) && !"all".equalsIgnoreCase(target);
         }
     }
 
@@ -297,7 +317,15 @@ public final class LoraKissCodec {
      * `loramidi.chat.<channel>` destination hash and `"CM"` Croton ChatEnvelope.
      */
     public static byte[] encodeReticulumChatPacket(String channel, String callsign, String text) {
-        byte[] env = encodeCrotonChatEnvelope(sanitizeCallsign(callsign), "", text == null ? "" : text.trim());
+        return encodeReticulumChatPacket(channel, callsign, "", text);
+    }
+
+    /**
+     * Encodes a Heltec V4 `0.4.1-mesh` Reticulum PLAIN chat or DM packet (non-empty `target` = DM).
+     */
+    public static byte[] encodeReticulumChatPacket(String channel, String callsign, String target, String text) {
+        String cleanTarget = (target == null || target.trim().isEmpty()) ? "" : sanitizeCallsign(target);
+        byte[] env = encodeCrotonChatEnvelope(sanitizeCallsign(callsign), cleanTarget, text == null ? "" : text.trim());
         return encodeReticulumPlainPacket(crotonChatDest(channel), env);
     }
 
@@ -314,25 +342,53 @@ public final class LoraKissCodec {
     }
 
     /**
+     * Decodes an incoming `CMD_DATA` payload on the default `"croton"` channel.
+     */
+    public static DecodedPacket decodePayload(byte[] payload) {
+        return decodePayload(payload, DEFAULT_CROTON_CHANNEL, null);
+    }
+
+    /**
+     * Decodes an incoming `CMD_DATA` payload on the specified Croton channel.
+     */
+    public static DecodedPacket decodePayload(byte[] payload, String channel) {
+        return decodePayload(payload, channel, null);
+    }
+
+    /**
      * Decodes an incoming `CMD_DATA` payload from either:
      *   1. Heltec V4 `0.4.1-mesh` Reticulum PLAIN packet (`CM` chat envelope, `C:`/`P:` inner text, or peer beacon)
      *   2. Compact OffGrid UTF-8 `C:<sender>:<text>` chat packet
      *   3. Compact OffGrid UTF-8 `P:<sender>` ping packet
      *   4. Generic RNode plain UTF-8 text frame fallback
+     *
+     * Non-chat Reticulum destinations (e.g. `loramidi.range.*`, `loramidi.voice.*`, or other channels)
+     * and Croton E2EE control envelopes (`"CE"`, `"KA"`, `"KQ"`) return `null`.
+     * When `ownCallsign` is non-empty, DMs addressed to another callsign are filtered out (`null`).
      */
-    public static DecodedPacket decodePayload(byte[] payload) {
+    public static DecodedPacket decodePayload(byte[] payload, String channel, String ownCallsign) {
         if (payload == null || payload.length == 0) return null;
+
+        String normChan = normalizeAspect(channel);
+        byte[] chatDest = DEFAULT_CROTON_CHANNEL.equals(normChan)
+                ? CROTON_CHAT_DEST : crotonChatDest(normChan);
+        byte[] peerDest = DEFAULT_CROTON_CHANNEL.equals(normChan)
+                ? CROTON_PEER_DEST : crotonPeerDest(normChan);
 
         // 1. Try Reticulum PLAIN packet first (matching V4LinkManager / Heltec V4 0.4.1-mesh)
         ReticulumPacket rns = decodeReticulumPacket(payload);
         if (rns != null) {
-            if (Arrays.equals(rns.destHash, CROTON_CHAT_DEST) || isCrotonCmEnvelope(rns.data)) {
-                DecodedPacket cm = decodeCrotonCmEnvelope(rns.data);
-                if (cm != null) return cm;
-                DecodedPacket inner = decodeTextWire(rns.data, true);
-                if (inner != null) return inner;
+            if (Arrays.equals(rns.destHash, chatDest)) {
+                if (isCrotonControlEnvelope(rns.data)) {
+                    return null;
+                }
+                if (isCrotonCmEnvelope(rns.data)) {
+                    DecodedPacket cm = decodeCrotonCmEnvelope(rns.data);
+                    return filterByOwnCallsign(cm, ownCallsign);
+                }
+                return decodeTextWire(rns.data, true);
             }
-            if (Arrays.equals(rns.destHash, CROTON_PEER_DEST)) {
+            if (Arrays.equals(rns.destHash, peerDest)) {
                 String raw = new String(rns.data, StandardCharsets.UTF_8).trim();
                 if (!raw.isEmpty()) {
                     int bar = raw.indexOf('|');
@@ -340,22 +396,33 @@ public final class LoraKissCodec {
                     String info = (bar >= 0) ? raw.substring(bar + 1).trim() : "RNS";
                     return new DecodedPacket(PacketKind.PEER_BEACON, call, info, true);
                 }
+                return null;
             }
             if (rns.pktType == PKT_ANNOUNCE && rns.destHash != null) {
                 return new DecodedPacket(PacketKind.PEER_BEACON, "rns-" + toHex(rns.destHash, 3), "Announce", true);
             }
+            // Non-chat Reticulum destination (e.g., loramidi.range.*, loramidi.voice.*, other channels)
+            return null;
         }
 
         // 2. Try raw Croton "CM" envelope without Reticulum wrapper
         if (isCrotonCmEnvelope(payload)) {
             DecodedPacket cm = decodeCrotonCmEnvelope(payload);
             if (cm != null) {
-                return new DecodedPacket(cm.kind, cm.sender, cm.text, false);
+                DecodedPacket unwrapped = new DecodedPacket(cm.kind, cm.sender, cm.target, cm.text, false);
+                return filterByOwnCallsign(unwrapped, ownCallsign);
             }
         }
 
         // 3. Compact OffGrid `C:` / `P:` or generic plain UTF-8 fallback
         return decodeTextWire(payload, false);
+    }
+
+    private static DecodedPacket filterByOwnCallsign(DecodedPacket pkt, String ownCallsign) {
+        if (pkt == null) return null;
+        if (!pkt.isDirectMessage()) return pkt;
+        if (ownCallsign == null || ownCallsign.trim().isEmpty()) return pkt;
+        return pkt.target.equalsIgnoreCase(ownCallsign.trim()) ? pkt : null;
     }
 
     private static DecodedPacket decodeTextWire(byte[] data, boolean rnsWrapped) {
@@ -465,9 +532,13 @@ public final class LoraKissCodec {
         if (raw == null || raw.length < 19) return null;
         int flags = raw[0] & 0xFF;
         if ((flags & 0x80) != 0) return null; // IFAC
+        int hops = raw[1] & 0xFF;
+        if (hops > 128) return null;
         int headerType = (flags >> 6) & 0x01;
+        int propType = (flags >> 4) & 0x01;
         int destType = (flags >> 2) & 0x03;
         int pktType = flags & 0x03;
+        if (headerType == 1 && propType == 0) return null; // HEADER_TYPE_2 requires TRANSPORT propagation
         if (destType != DEST_PLAIN && pktType != PKT_ANNOUNCE) return null;
 
         ReticulumPacket p = new ReticulumPacket();
@@ -502,6 +573,13 @@ public final class LoraKissCodec {
         return out;
     }
 
+    private static boolean isCrotonControlEnvelope(byte[] data) {
+        if (data == null || data.length < 2) return false;
+        byte b0 = data[0];
+        byte b1 = data[1];
+        return (b0 == 'C' && b1 == 'E') || (b0 == 'K' && (b1 == 'A' || b1 == 'Q'));
+    }
+
     private static boolean isCrotonCmEnvelope(byte[] data) {
         if (data == null || data.length < 4) return false;
         if (data[0] != 'C' || data[1] != 'M') return false;
@@ -515,10 +593,11 @@ public final class LoraKissCodec {
         int sLen = data[2] & 0xFF;
         int tLen = data[3] & 0xFF;
         String sender = new String(data, 4, sLen, StandardCharsets.UTF_8).trim();
+        String target = (tLen > 0) ? new String(data, 4 + sLen, tLen, StandardCharsets.UTF_8).trim() : "";
         String text = new String(data, 4 + sLen + tLen, data.length - (4 + sLen + tLen), StandardCharsets.UTF_8);
         if (sender.isEmpty()) sender = "Node";
         PacketKind kind = "!ping".equalsIgnoreCase(text.trim()) ? PacketKind.PING : PacketKind.CHAT;
-        return new DecodedPacket(kind, sender, kind == PacketKind.PING ? "Ping" : text, true);
+        return new DecodedPacket(kind, sender, target, kind == PacketKind.PING ? "Ping" : text, true);
     }
 
     /** Parses Heltec V4 `0.4.1-mesh` `CMD_CROTON_INFO` (`key=value;...;station=<rest>`). */

@@ -72,7 +72,7 @@ PYEOF
 
 # 4. Build valid Android App Bundle (.aab) via official Google bundletool
 mkdir -p build
-OUT="build/offgrid-watch-1.0.0-release.aab"
+OUT="build/offgrid-watch-1.1.0-release.aab"
 rm -f "$OUT"
 java -jar "$BUNDLETOOL_JAR" build-bundle \
     --modules="$B/base.zip" \

@@ -59,7 +59,7 @@ if [ ! -f "$KEYSTORE" ]; then
 fi
 
 mkdir -p build
-OUT="build/offgrid-watch-1.0.0.apk"
+OUT="build/offgrid-watch-1.1.0.apk"
 apksigner sign --ks "$KEYSTORE" --ks-key-alias "$KEY_ALIAS" --ks-pass "pass:$KEY_PASS" \
     --out "$OUT" "$B/app.aligned.apk"
 apksigner verify "$OUT"

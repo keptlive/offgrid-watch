@@ -1,0 +1,4 @@
+- Fixed Wear OS 3.0 (API 30) BLE scanning while keeping zero location permissions on Wear OS 3.5/4/5
+- Fixed Android 14/15 foreground service crashes and suppressed redundant message buzzes while Chat is open
+- Improved Heltec V4 BLE reliability with GATT auto-retry, safer KISS chunk writes, active channel sync, and DM support
+- Added Wear OS rotary bezel/crown scrolling, keyboard enter/done actions, and live Wear OS Tile updates

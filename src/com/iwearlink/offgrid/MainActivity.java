@@ -14,9 +14,14 @@ import android.text.InputType;
 import android.text.TextUtils;
 import android.util.TypedValue;
 import android.view.Gravity;
+import android.view.InputDevice;
+import android.view.KeyEvent;
+import android.view.MotionEvent;
 import android.view.View;
+import android.view.ViewConfiguration;
 import android.view.ViewGroup;
 import android.view.inputmethod.EditorInfo;
+import android.view.inputmethod.InputMethodManager;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.FrameLayout;
@@ -50,7 +55,8 @@ public final class MainActivity extends Activity implements OffGridLoraEngine.Li
     public static final String TAB_NAME_RADIO         = "radio";
     public static final String TAB_NAME_SETUP         = "setup";
 
-    private static final int REQ_BT_PERMS = 501;
+    private static final int REQ_BT_PERMS   = 501;
+    private static final int REQ_NOTIF_PERM = 502;
 
     // iWear Studio AMOLED Palette
     private static final int C_BG       = 0xFF000000;
@@ -72,6 +78,7 @@ public final class MainActivity extends Activity implements OffGridLoraEngine.Li
 
     private OffGridLoraEngine engine;
     private int activeTab = TAB_CHAT;
+    private boolean activityResumed = false;
     private boolean pendingScanAfterPerm = false;
     private boolean pendingServiceAfterPerm = false;
     private String suiteReferrer = "";
@@ -140,14 +147,44 @@ public final class MainActivity extends Activity implements OffGridLoraEngine.Li
     @Override
     protected void onResume() {
         super.onResume();
+        activityResumed = true;
+        updateUiForegroundFlag();
         engine.addListener(this);
         refreshUi();
+        focusActivePane();
     }
 
     @Override
     protected void onPause() {
+        activityResumed = false;
+        updateUiForegroundFlag();
         engine.removeListener(this);
         super.onPause();
+    }
+
+    @Override
+    protected void onStop() {
+        if (engine.isScanning()) {
+            engine.stopScan();
+        }
+        super.onStop();
+    }
+
+    private void updateUiForegroundFlag() {
+        engine.uiInForeground = activityResumed && (activeTab == TAB_CHAT);
+    }
+
+    private View getActivePane() {
+        if (activeTab == TAB_RADIO) return radioPane;
+        if (activeTab == TAB_SETUP) return setupPane;
+        return chatPane;
+    }
+
+    private void focusActivePane() {
+        View pane = getActivePane();
+        if (pane != null) {
+            pane.requestFocus();
+        }
     }
 
     // ------------------------------------------------------------------ Root Layout
@@ -245,12 +282,21 @@ public final class MainActivity extends Activity implements OffGridLoraEngine.Li
         composeEdit.setTextColor(C_WHITE);
         composeEdit.setTextSize(11.5f);
         composeEdit.setSingleLine(true);
+        composeEdit.setFilters(new InputFilter[]{ new InputFilter.LengthFilter(LoraKissCodec.MAX_TEXT_BYTES) });
         composeEdit.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
         composeEdit.setImeOptions(EditorInfo.IME_ACTION_SEND);
         composeEdit.setPadding(dp(10), dp(7), dp(10), dp(7));
         styleRounded(composeEdit, C_CARD, dp(14), C_LINE);
         composeEdit.setOnEditorActionListener((tv, actionId, event) -> {
-            if (actionId == EditorInfo.IME_ACTION_SEND || actionId == EditorInfo.IME_ACTION_DONE) {
+            if (event != null && event.getKeyCode() == KeyEvent.KEYCODE_ENTER) {
+                if (event.getAction() == KeyEvent.ACTION_DOWN) {
+                    submitComposeText();
+                }
+                return true;
+            }
+            if (actionId == EditorInfo.IME_ACTION_SEND
+                    || actionId == EditorInfo.IME_ACTION_DONE
+                    || actionId == EditorInfo.IME_NULL) {
                 submitComposeText();
                 return true;
             }
@@ -300,8 +346,12 @@ public final class MainActivity extends Activity implements OffGridLoraEngine.Li
 
     private void submitComposeText() {
         String txt = composeEdit.getText().toString().trim();
-        if (txt.isEmpty()) return;
+        if (txt.isEmpty()) {
+            hideImeAndRestoreScrollFocus(composeEdit);
+            return;
+        }
         if (!engine.isConnected()) {
+            hideImeAndRestoreScrollFocus(composeEdit);
             toast("Connect Heltec V4 or tap Demo first");
             selectTab(TAB_RADIO);
             return;
@@ -309,6 +359,25 @@ public final class MainActivity extends Activity implements OffGridLoraEngine.Li
         if (engine.sendMessage(txt)) {
             composeEdit.setText("");
         }
+        hideImeAndRestoreScrollFocus(composeEdit);
+    }
+
+    private void saveCallsign() {
+        engine.setCallsign(callsignEdit.getText().toString());
+        callsignEdit.setText(engine.getCallsign());
+        hideImeAndRestoreScrollFocus(callsignEdit);
+        toast("Callsign set to " + engine.getCallsign());
+    }
+
+    private void hideImeAndRestoreScrollFocus(View editor) {
+        if (editor != null) {
+            editor.clearFocus();
+            try {
+                InputMethodManager imm = (InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
+                if (imm != null) imm.hideSoftInputFromWindow(editor.getWindowToken(), 0);
+            } catch (Exception ignored) {}
+        }
+        focusActivePane();
     }
 
     // ------------------------------------------------------------------ Tab 2: Radio
@@ -416,17 +485,28 @@ public final class MainActivity extends Activity implements OffGridLoraEngine.Li
         callsignEdit.setTextSize(12f);
         callsignEdit.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
         callsignEdit.setSingleLine(true);
+        callsignEdit.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS);
+        callsignEdit.setImeOptions(EditorInfo.IME_ACTION_DONE);
         callsignEdit.setFilters(new InputFilter[]{ new InputFilter.LengthFilter(16) });
         callsignEdit.setBackgroundColor(0x00000000);
         callsignEdit.setPadding(dp(4), dp(4), dp(4), dp(4));
+        callsignEdit.setOnEditorActionListener((tv, actionId, event) -> {
+            if (event != null && event.getKeyCode() == KeyEvent.KEYCODE_ENTER) {
+                if (event.getAction() == KeyEvent.ACTION_DOWN) {
+                    saveCallsign();
+                }
+                return true;
+            }
+            if (actionId == EditorInfo.IME_ACTION_DONE || actionId == EditorInfo.IME_NULL) {
+                saveCallsign();
+                return true;
+            }
+            return false;
+        });
 
         Button saveCsBtn = makePillButton("Save", C_EMERALD, C_INK, 10.5f);
         saveCsBtn.setPadding(dp(10), dp(6), dp(10), dp(6));
-        saveCsBtn.setOnClickListener(v -> {
-            engine.setCallsign(callsignEdit.getText().toString());
-            callsignEdit.setText(engine.getCallsign());
-            toast("Callsign set to " + engine.getCallsign());
-        });
+        saveCsBtn.setOnClickListener(v -> saveCallsign());
 
         csCard.addView(callsignEdit, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         csCard.addView(saveCsBtn);
@@ -455,7 +535,10 @@ public final class MainActivity extends Activity implements OffGridLoraEngine.Li
 
         applyDtsBtn = makePillButton("Apply FCC DTS to V4", C_CARD_HI, C_AMBER, 10.5f);
         applyDtsBtn.setOnClickListener(v -> {
-            if (engine.applyFccDtsPreset()) {
+            if (engine.mode == OffGridLoraEngine.LinkMode.BLE_RNODE && engine.isPhyLockedRole()) {
+                engine.applyFccDtsPreset();
+                toast("PHY locked on " + engine.boardRole + " node");
+            } else if (engine.applyFccDtsPreset()) {
                 toast("Sent 918.5 MHz DTS preset");
             } else {
                 toast("Link a Heltec V4 RNode first");
@@ -491,7 +574,7 @@ public final class MainActivity extends Activity implements OffGridLoraEngine.Li
 
         // 4. Footer
         TextView foot = new TextView(this);
-        foot.setText("OffGrid Watch v1.0.0 · Zero Internet · 100% Local BLE");
+        foot.setText("OffGrid Watch v1.1.0 · Zero Internet · 100% Local BLE");
         foot.setTextColor(C_DIM);
         foot.setTextSize(9.5f);
         foot.setGravity(Gravity.CENTER);
@@ -544,6 +627,7 @@ public final class MainActivity extends Activity implements OffGridLoraEngine.Li
 
     private void selectTab(int idx) {
         activeTab = idx;
+        updateUiForegroundFlag();
         chatPane.setVisibility(idx == TAB_CHAT ? View.VISIBLE : View.GONE);
         radioPane.setVisibility(idx == TAB_RADIO ? View.VISIBLE : View.GONE);
         setupPane.setVisibility(idx == TAB_SETUP ? View.VISIBLE : View.GONE);
@@ -554,6 +638,7 @@ public final class MainActivity extends Activity implements OffGridLoraEngine.Li
             tabBtns[i].setTextColor(active ? C_WHITE : C_MUTED);
         }
         refreshUi();
+        focusActivePane();
     }
 
     private void refreshUi() {
@@ -675,6 +760,7 @@ public final class MainActivity extends Activity implements OffGridLoraEngine.Li
         sender.setTextSize(10.5f);
         sender.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
         sender.setSingleLine(true);
+        sender.setEllipsize(TextUtils.TruncateAt.END);
 
         TextView time = new TextView(this);
         time.setText(hhmmFmt.format(new Date(m.timeMs)));
@@ -682,7 +768,9 @@ public final class MainActivity extends Activity implements OffGridLoraEngine.Li
         time.setTextSize(9.5f);
         time.setGravity(Gravity.END);
 
-        hdr.addView(sender, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        LinearLayout.LayoutParams senderLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        senderLp.setMargins(0, 0, dp(6), 0);
+        hdr.addView(sender, senderLp);
         hdr.addView(time);
         card.addView(hdr);
 
@@ -695,7 +783,7 @@ public final class MainActivity extends Activity implements OffGridLoraEngine.Li
 
         if (m.rssi != 0) {
             TextView rf = new TextView(this);
-            String rfStr = (m.snr != 0f)
+            String rfStr = (m.direction == OffGridLoraEngine.RadioMsg.Direction.RX)
                     ? String.format(Locale.US, "RSSI %d dBm · SNR %+.1f dB", m.rssi, m.snr)
                     : String.format(Locale.US, "RSSI %d dBm", m.rssi);
             rf.setText(rfStr);
@@ -724,7 +812,8 @@ public final class MainActivity extends Activity implements OffGridLoraEngine.Li
 
         scanBtn.setText(engine.isScanning() ? "Stop Scan" : "Scan V4");
         demoBtn.setText(engine.mode == OffGridLoraEngine.LinkMode.DEMO ? "Exit Demo" : "Demo");
-        disconnectBtn.setEnabled(engine.isConnected() || engine.isScanning());
+        disconnectBtn.setEnabled(engine.isConnected() || engine.isScanning()
+                || engine.mode == OffGridLoraEngine.LinkMode.CONNECTING);
         disconnectBtn.setAlpha(disconnectBtn.isEnabled() ? 1f : 0.45f);
         bgServiceBtn.setText("Bg Link: " + (engine.backgroundServiceActive ? "On" : "Off"));
         bgServiceBtn.setTextColor(engine.backgroundServiceActive ? C_EMERALD : C_MUTED);
@@ -810,13 +899,16 @@ public final class MainActivity extends Activity implements OffGridLoraEngine.Li
                 cs.setTextSize(11.2f);
                 cs.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
                 cs.setSingleLine(true);
+                cs.setEllipsize(TextUtils.TruncateAt.END);
 
                 TextView age = new TextView(this);
                 age.setText(formatAge(now - p.lastSeenMs));
                 age.setTextColor(C_DIM);
                 age.setTextSize(9.5f);
 
-                top.addView(cs, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+                LinearLayout.LayoutParams csLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+                csLp.setMargins(0, 0, dp(6), 0);
+                top.addView(cs, csLp);
                 top.addView(age);
                 card.addView(top);
 
@@ -869,6 +961,8 @@ public final class MainActivity extends Activity implements OffGridLoraEngine.Li
         if (Build.VERSION.SDK_INT >= 31) {
             perms.add(Manifest.permission.BLUETOOTH_SCAN);
             perms.add(Manifest.permission.BLUETOOTH_CONNECT);
+        } else {
+            perms.add(Manifest.permission.ACCESS_FINE_LOCATION);
         }
         if (Build.VERSION.SDK_INT >= 33) {
             perms.add(Manifest.permission.POST_NOTIFICATIONS);
@@ -880,6 +974,13 @@ public final class MainActivity extends Activity implements OffGridLoraEngine.Li
         if (Build.VERSION.SDK_INT >= 31) {
             return checkSelfPermission(Manifest.permission.BLUETOOTH_SCAN) == PackageManager.PERMISSION_GRANTED
                     && checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED;
+        }
+        return checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED;
+    }
+
+    private boolean hasConnectPermission() {
+        if (Build.VERSION.SDK_INT >= 31) {
+            return checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED;
         }
         return true;
     }
@@ -900,13 +1001,20 @@ public final class MainActivity extends Activity implements OffGridLoraEngine.Li
             refreshUi();
             return;
         }
-        if (!hasScanPermissions()) {
+        if (!hasConnectPermission()) {
             pendingServiceAfterPerm = true;
             requestPermissions(requiredBtPermissions(), REQ_BT_PERMS);
             return;
         }
-        LoraLinkService.start(this);
-        toast("Background LoRa link active");
+        if (Build.VERSION.SDK_INT >= 33
+                && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(new String[]{ Manifest.permission.POST_NOTIFICATIONS }, REQ_NOTIF_PERM);
+        }
+        if (LoraLinkService.start(this)) {
+            toast("Background LoRa link active");
+        } else {
+            toast("Unable to start background link");
+        }
         refreshUi();
     }
 
@@ -914,18 +1022,29 @@ public final class MainActivity extends Activity implements OffGridLoraEngine.Li
     public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
         if (requestCode == REQ_BT_PERMS) {
-            boolean ok = hasScanPermissions();
-            if (ok && pendingScanAfterPerm) {
+            boolean scanOk = hasScanPermissions();
+            boolean connOk = hasConnectPermission();
+            if (pendingScanAfterPerm) {
                 pendingScanAfterPerm = false;
-                engine.startScan();
-            } else if (ok && pendingServiceAfterPerm) {
+                if (scanOk) {
+                    engine.startScan();
+                } else {
+                    toast(Build.VERSION.SDK_INT >= 31
+                            ? "Grant Bluetooth permission to scan Heltec V4"
+                            : "Grant Location permission (Wear OS 3.0 BLE scan)");
+                }
+            }
+            if (pendingServiceAfterPerm) {
                 pendingServiceAfterPerm = false;
-                LoraLinkService.start(this);
-                toast("Background LoRa link active");
-            } else {
-                pendingScanAfterPerm = false;
-                pendingServiceAfterPerm = false;
-                if (!ok) toast("Grant Bluetooth permission to scan Heltec V4");
+                if (connOk) {
+                    if (LoraLinkService.start(this)) {
+                        toast("Background LoRa link active");
+                    } else {
+                        toast("Unable to start background link");
+                    }
+                } else {
+                    toast("Grant Bluetooth permission for background link");
+                }
             }
             refreshUi();
         }
@@ -946,6 +1065,17 @@ public final class MainActivity extends Activity implements OffGridLoraEngine.Li
         sv.setOverScrollMode(View.OVER_SCROLL_IF_CONTENT_SCROLLS);
         sv.setFocusable(true);
         sv.setFocusableInTouchMode(true);
+        sv.setDescendantFocusability(ViewGroup.FOCUS_BEFORE_DESCENDANTS);
+        sv.setOnGenericMotionListener((v, ev) -> {
+            if (ev.getAction() == MotionEvent.ACTION_SCROLL
+                    && ev.isFromSource(InputDevice.SOURCE_ROTARY_ENCODER)) {
+                float delta = -ev.getAxisValue(MotionEvent.AXIS_SCROLL)
+                        * ViewConfiguration.get(this).getScaledVerticalScrollFactor();
+                sv.scrollBy(0, Math.round(delta));
+                return true;
+            }
+            return false;
+        });
         return sv;
     }
 

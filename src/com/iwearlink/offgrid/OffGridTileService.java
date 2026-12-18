@@ -40,6 +40,7 @@ public final class OffGridTileService extends TileService {
         return CallbackToFutureAdapter.getFuture(completer -> {
             TileBuilders.Tile tile = new TileBuilders.Tile.Builder()
                     .setResourcesVersion(RESOURCES_VERSION)
+                    .setFreshnessIntervalMillis(15L * 60L * 1000L)
                     .setTileTimeline(TimelineBuilders.Timeline.fromLayoutElement(buildLayout()))
                     .build();
             completer.set(tile);
@@ -68,6 +69,11 @@ public final class OffGridTileService extends TileService {
                     ? String.format(Locale.US, "V4 Linked · %d dBm", engine.lastRssi)
                     : String.format(Locale.US, "V4 Linked · %d peers", engine.getPeerCount());
             statusColor = COL_EMERALD;
+        } else if (engine.mode == OffGridLoraEngine.LinkMode.BLE_MESHTASTIC) {
+            statusLine = (engine.bleRssi != 0)
+                    ? String.format(Locale.US, "Mesh BLE · %d dBm", engine.bleRssi)
+                    : "Mesh BLE Linked";
+            statusColor = COL_CYAN;
         } else if (engine.mode == OffGridLoraEngine.LinkMode.DEMO) {
             statusLine = String.format(Locale.US, "Demo · %d peers", engine.getPeerCount());
             statusColor = COL_AMBER;
