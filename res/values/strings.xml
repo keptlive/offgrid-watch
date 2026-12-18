@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">OffGrid Watch</string>
+    <string name="tile_label">OffGrid LoRa</string>
+    <string name="tile_description">Quick access to OffGrid Watch LoRa chat and Heltec V4 radio link</string>
+</resources>

@@ -1,0 +1,8 @@
+build/
+libs/
+.tmp-fetch/
+*.keystore
+*.jks
+*.apk
+*.aab
+.DS_Store

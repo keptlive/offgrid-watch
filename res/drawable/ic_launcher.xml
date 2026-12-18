@@ -1,0 +1,47 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Deep midnight circular studio badge matching iWear family -->
+    <path
+        android:fillColor="#0B131D"
+        android:pathData="M54,4 A50,50 0 1,0 54,104 A50,50 0 1,0 54,4 Z" />
+    <!-- Subtle outer bezel ring -->
+    <path
+        android:strokeColor="#1D354A"
+        android:strokeWidth="2.5"
+        android:pathData="M54,9 A45,45 0 1,0 54,99 A45,45 0 1,0 54,9 Z" />
+    <!-- Outer emerald LoRa wave arcs (left & right) -->
+    <path
+        android:strokeColor="#34D399"
+        android:strokeWidth="5.2"
+        android:strokeLineCap="round"
+        android:pathData="M31.4,34.4 A30,30 0 0,0 31.4,73.6" />
+    <path
+        android:strokeColor="#34D399"
+        android:strokeWidth="5.2"
+        android:strokeLineCap="round"
+        android:pathData="M76.6,34.4 A30,30 0 0,1 76.6,73.6" />
+    <!-- Inner amber LoRa wave arcs (left & right) -->
+    <path
+        android:strokeColor="#F59E0B"
+        android:strokeWidth="5.2"
+        android:strokeLineCap="round"
+        android:pathData="M40.3,41.6 A18,18 0 0,0 40.3,66.4" />
+    <path
+        android:strokeColor="#F59E0B"
+        android:strokeWidth="5.2"
+        android:strokeLineCap="round"
+        android:pathData="M67.7,41.6 A18,18 0 0,1 67.7,66.4" />
+    <!-- Center crisp white beacon node + mast -->
+    <path
+        android:fillColor="#F2F6FA"
+        android:pathData="M54,47 A7,7 0 1,0 54,61 A7,7 0 1,0 54,47 Z" />
+    <path
+        android:strokeColor="#38BDF8"
+        android:strokeWidth="4.5"
+        android:strokeLineCap="round"
+        android:pathData="M54,61 L54,79" />
+</vector>
