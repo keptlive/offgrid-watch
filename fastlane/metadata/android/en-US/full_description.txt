@@ -1,0 +1,10 @@
+OffGrid Watch turns any Wear OS 3/4/5 smartwatch (Galaxy Watch 4/5/6/7, Pixel Watch) into a standalone off-grid LoRa mesh messenger over Bluetooth Low Energy — with zero phone, zero internet, and zero cell service required.
+
+Features:
+- Direct BLE Nordic UART (RNode / Croton Mesh KISS) support for Heltec WiFi LoRa 32 V4 nodes, plus automatic Meshtastic BLE detection.
+- FCC Part 15.247 DTS preset (918.5 MHz SF12/500 kHz) configuration and live RSSI / SNR signal telemetry.
+- Fast wrist chat feed with 1-tap quick messages (Ping, OK, Check in, On my way, Need help) and Wear OS voice dictation.
+- Heard mesh peer list with live signal metrics, optional background foreground service with wrist alerts, and built-in Demo Loopback mode for testing without hardware.
+- Native Wear OS Tile and 1-tap companion link to iWear Link Pro.
+
+Zero INTERNET permission, zero LOCATION permission, zero trackers, 100% open-source.

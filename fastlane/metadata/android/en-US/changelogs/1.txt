@@ -1,0 +1,4 @@
+- Initial v1.0.0 standalone Wear OS release
+- Direct BLE RNode/KISS link for Heltec V4 LoRa radios + Meshtastic detection
+- Live RSSI/SNR stats, heard peers, quick wrist messages, voice dictation, and Demo Loopback mode
+- Native Wear OS Tile and 1-tap suite link to iWear Link Pro
