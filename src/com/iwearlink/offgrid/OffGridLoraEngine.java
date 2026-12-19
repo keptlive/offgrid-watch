@@ -40,11 +40,12 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
- * Standalone BLE LoRa Radio Engine for OffGrid Watch.
+ * Standalone BLE LoRa Radio Engine for OffGrid Radio.
  *
  * Connects a Wear OS watch directly to any Heltec WiFi LoRa 32 V4 running RNode / Croton Mesh
  * (`0.4.1-mesh`) over Nordic UART BLE (`6e400001-...`), auto-detects Meshtastic BLE nodes
- * (`6ba1b218-...`), and includes a full KISS Demo Loopback mode for hardware-free testing.
+ * (`6ba1b218-...`), persists the paired default radio & active mesh channel, and includes a full
+ * KISS Demo Loopback mode for hardware-free testing.
  */
 @SuppressLint("MissingPermission")
 public final class OffGridLoraEngine {
@@ -55,10 +56,13 @@ public final class OffGridLoraEngine {
     public static final UUID UUID_MESH_SERVICE  = UUID.fromString("6ba1b218-15a8-461f-9fa8-5dcae273eafd");
     public static final UUID UUID_CCCD          = UUID.fromString("00002902-0000-1000-8000-00805f9b34fb");
 
-    private static final String PREFS_NAME   = "offgrid_watch_prefs";
-    private static final String KEY_CALLSIGN = "offgrid_lora_callsign";
-    private static final int MAX_MESSAGES    = 40;
-    private static final int MAX_PEERS       = 16;
+    private static final String PREFS_NAME           = "offgrid_watch_prefs";
+    private static final String KEY_CALLSIGN         = "offgrid_lora_callsign";
+    private static final String KEY_SAVED_RADIO_ADDR = "offgrid_saved_radio_addr";
+    private static final String KEY_SAVED_RADIO_NAME = "offgrid_saved_radio_name";
+    private static final String KEY_ACTIVE_CHANNEL   = "offgrid_active_channel";
+    private static final int MAX_MESSAGES            = 40;
+    private static final int MAX_PEERS               = 16;
 
     public enum LinkMode {
         DISCONNECTED("Disconnected"),
@@ -145,6 +149,8 @@ public final class OffGridLoraEngine {
     public volatile String statusText = "Tap Scan V4 or Demo";
     public volatile String deviceName = "No LoRa Node";
     public volatile String connectedAddress = "";
+    public volatile String savedRadioAddr = "";
+    public volatile String savedRadioName = "";
     public volatile String callsign = "WATCH";
     public volatile boolean rnodeDetected = false;
     public volatile boolean crotonMeshDetected = false;
@@ -186,6 +192,7 @@ public final class OffGridLoraEngine {
     private LinkMode lastTileMode = null;
     private int lastTilePeerCount = -1;
     private int lastTileRssi = Integer.MIN_VALUE;
+    private String lastTileSavedAddr = null;
     private long lastTileUpdateMs = 0L;
     private boolean tileUpdatePending = false;
 
@@ -193,6 +200,16 @@ public final class OffGridLoraEngine {
         this.appCtx = ctx;
         this.prefs = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
         this.callsign = LoraKissCodec.sanitizeCallsign(prefs.getString(KEY_CALLSIGN, "WATCH"));
+        String addr = prefs.getString(KEY_SAVED_RADIO_ADDR, "");
+        String name = prefs.getString(KEY_SAVED_RADIO_NAME, "");
+        this.savedRadioAddr = (addr == null) ? "" : addr.trim();
+        this.savedRadioName = (name == null) ? "" : name.trim();
+        this.activeChannel = LoraKissCodec.normalizeAspect(
+                prefs.getString(KEY_ACTIVE_CHANNEL, LoraKissCodec.DEFAULT_CROTON_CHANNEL));
+        if (!this.savedRadioAddr.isEmpty()) {
+            String label = this.savedRadioName.isEmpty() ? this.savedRadioAddr : this.savedRadioName;
+            this.statusText = "Saved: " + label;
+        }
     }
 
     // ------------------------------------------------------------------ Listeners & Snapshots
@@ -215,6 +232,109 @@ public final class OffGridLoraEngine {
         try {
             prefs.edit().putString(KEY_CALLSIGN, clean).apply();
         } catch (Throwable ignored) {}
+        notifyState();
+    }
+
+    public String getSavedRadioAddr() {
+        return savedRadioAddr;
+    }
+
+    public String getSavedRadioName() {
+        return savedRadioName;
+    }
+
+    public boolean hasSavedRadio() {
+        return savedRadioAddr != null && !savedRadioAddr.isEmpty();
+    }
+
+    public String getActiveChannel() {
+        return activeChannel;
+    }
+
+    public void setActiveChannel(String ch) {
+        String clean = LoraKissCodec.normalizeAspect(ch);
+        this.activeChannel = clean;
+        try {
+            prefs.edit().putString(KEY_ACTIVE_CHANNEL, clean).apply();
+        } catch (Throwable ignored) {}
+        notifyState();
+    }
+
+    private void persistSavedRadio(String addr, String name) {
+        if (addr == null || addr.trim().isEmpty()) return;
+        String cleanAddr = addr.trim();
+        String rawName = (name == null) ? "" : name.trim();
+        String cleanName = (rawName.isEmpty()
+                || "No LoRa Node".equals(rawName)
+                || "Searching…".equals(rawName))
+                ? cleanAddr : rawName;
+        this.savedRadioAddr = cleanAddr;
+        this.savedRadioName = cleanName;
+        try {
+            prefs.edit()
+                    .putString(KEY_SAVED_RADIO_ADDR, cleanAddr)
+                    .putString(KEY_SAVED_RADIO_NAME, cleanName)
+                    .apply();
+        } catch (Throwable ignored) {}
+    }
+
+    public boolean connectSavedRadio() {
+        String addr = this.savedRadioAddr;
+        if (addr == null || addr.isEmpty()) {
+            statusText = "No saved radio — tap Scan V4";
+            notifyState();
+            return false;
+        }
+        BluetoothManager bm = (BluetoothManager) appCtx.getSystemService(Context.BLUETOOTH_SERVICE);
+        BluetoothAdapter adapter = (bm != null) ? bm.getAdapter() : null;
+        if (adapter == null || !adapter.isEnabled()) {
+            mode = LinkMode.DISCONNECTED;
+            statusText = "Enable Bluetooth first";
+            notifyState();
+            return false;
+        }
+        if (!BluetoothAdapter.checkBluetoothAddress(addr)) {
+            statusText = "Invalid saved radio address";
+            notifyState();
+            return false;
+        }
+        try {
+            BluetoothDevice dev = adapter.getRemoteDevice(addr);
+            String label = (savedRadioName != null && !savedRadioName.isEmpty()) ? savedRadioName : addr;
+            connectInternal(dev, label, 0, 0);
+            return true;
+        } catch (SecurityException se) {
+            mode = LinkMode.DISCONNECTED;
+            statusText = "Bluetooth permission required";
+            notifyState();
+            return false;
+        } catch (Exception e) {
+            mode = LinkMode.DISCONNECTED;
+            statusText = "Reconnect failed: " + e.getMessage();
+            notifyState();
+            return false;
+        }
+    }
+
+    public void forgetSavedRadio() {
+        String oldAddr = this.savedRadioAddr;
+        this.savedRadioAddr = "";
+        this.savedRadioName = "";
+        try {
+            prefs.edit()
+                    .remove(KEY_SAVED_RADIO_ADDR)
+                    .remove(KEY_SAVED_RADIO_NAME)
+                    .apply();
+        } catch (Throwable ignored) {}
+        if (!oldAddr.isEmpty()
+                && (oldAddr.equalsIgnoreCase(connectedAddress)
+                    || (lastTargetDevice != null && oldAddr.equalsIgnoreCase(lastTargetDevice.getAddress())))
+                && mode != LinkMode.DEMO) {
+            disconnectInternal(false);
+        }
+        if (mode == LinkMode.DISCONNECTED) {
+            statusText = "Saved radio cleared · Tap Scan V4";
+        }
         notifyState();
     }
 
@@ -444,7 +564,6 @@ public final class OffGridLoraEngine {
         connectedAddress = "";
         firmwareVersion = "";
         boardRole = "";
-        activeChannel = LoraKissCodec.DEFAULT_CROTON_CHANNEL;
         activePhyLabel = LoraKissCodec.FCC_DTS_PRESET_LABEL;
         bleMtu = 20;
         connectRetryCount = retryAttempt;
@@ -582,9 +701,10 @@ public final class OffGridLoraEngine {
                     nusWriteChar = writeChar;
                     mode = LinkMode.BLE_RNODE;
                     connectedAddress = g.getDevice().getAddress();
+                    persistSavedRadio(connectedAddress, deviceName);
                     statusText = "Linked · " + deviceName;
                     pushMessage(new RadioMsg(RadioMsg.Direction.SYS, "Radio",
-                            "BLE Heltec V4 linked (" + deviceName + ", MTU " + bleMtu + ")", bleRssi, 0f,
+                            "BLE Heltec V4 linked & saved (" + deviceName + ", MTU " + bleMtu + ")", bleRssi, 0f,
                             System.currentTimeMillis(), false));
                     enableNotificationsWithRetry(g, notifyChar, 0);
                     // Safety watchdog: avoid GATT collision, probe DETECT + CROTON_INFO
@@ -736,6 +856,11 @@ public final class OffGridLoraEngine {
         if (mode == LinkMode.BLE_RNODE && handshakeSent.compareAndSet(false, true)) {
             writeRawKiss(LoraKissCodec.buildRNodeDetectFrame());
             writeRawKiss(LoraKissCodec.buildCrotonInfoRequestFrame());
+            mainHandler.postDelayed(() -> {
+                if (gatt == expected && mode == LinkMode.BLE_RNODE) {
+                    try { expected.readRemoteRssi(); } catch (Exception ignored) {}
+                }
+            }, 1000L);
         }
     }
 
@@ -763,7 +888,6 @@ public final class OffGridLoraEngine {
         connectedAddress = "";
         firmwareVersion = "";
         boardRole = "";
-        activeChannel = LoraKissCodec.DEFAULT_CROTON_CHANNEL;
         mode = LinkMode.DISCONNECTED;
         deviceName = "No LoRa Node";
         statusText = "Disconnected";
@@ -897,10 +1021,14 @@ public final class OffGridLoraEngine {
             return true;
         }
 
+        BluetoothGatt g = gatt;
+        if (g != null) {
+            try { g.readRemoteRssi(); } catch (Exception ignored) {}
+        }
         writeRawKiss(LoraKissCodec.buildRNodeDetectFrame());
         if (crotonMeshDetected) {
             byte[] beacon = LoraKissCodec.encodeReticulumPeerBeacon(
-                    activeChannel, callsign, "OffGrid-Watch");
+                    activeChannel, callsign, "OffGrid-Radio");
             byte[] ping = LoraKissCodec.encodeReticulumPingPacket(
                     activeChannel, callsign);
             writeRawKiss(LoraKissCodec.wrapKissFrame(LoraKissCodec.CMD_DATA, beacon));
@@ -1017,7 +1145,14 @@ public final class OffGridLoraEngine {
                 String role = info.get("role");
                 if (fw != null && !fw.isEmpty()) firmwareVersion = fw;
                 if (role != null && !role.isEmpty()) boardRole = role;
-                activeChannel = LoraKissCodec.normalizeAspect(info.get("channel"));
+                String chanFromBoard = info.get("channel");
+                if (chanFromBoard != null && !chanFromBoard.trim().isEmpty()) {
+                    String norm = LoraKissCodec.normalizeAspect(chanFromBoard);
+                    activeChannel = norm;
+                    try {
+                        prefs.edit().putString(KEY_ACTIVE_CHANNEL, norm).apply();
+                    } catch (Throwable ignored) {}
+                }
                 String phy = formatBoardPhy(info);
                 if (phy != null) activePhyLabel = phy;
                 statusText = "V4 " + (firmwareVersion.isEmpty() ? "RNode" : firmwareVersion) + " ready";
@@ -1128,15 +1263,17 @@ public final class OffGridLoraEngine {
         LinkMode curMode = mode;
         int curPeers = peerTable.size();
         int curRssi = (curMode == LinkMode.BLE_MESHTASTIC) ? bleRssi : lastRssi;
+        String curSaved = (savedRadioAddr == null) ? "" : savedRadioAddr;
         boolean modeChanged = (curMode != lastTileMode);
         boolean peersChanged = (curPeers != lastTilePeerCount);
         boolean rssiChanged = (curRssi != lastTileRssi);
-        if (!modeChanged && !peersChanged && !rssiChanged) return;
+        boolean savedChanged = !curSaved.equals(lastTileSavedAddr);
+        if (!modeChanged && !peersChanged && !rssiChanged && !savedChanged) return;
 
         long now = System.currentTimeMillis();
         long elapsed = now - lastTileUpdateMs;
-        if (modeChanged || elapsed >= TILE_UPDATE_MIN_INTERVAL_MS) {
-            dispatchTileUpdateNow(curMode, curPeers, curRssi, now);
+        if (modeChanged || savedChanged || elapsed >= TILE_UPDATE_MIN_INTERVAL_MS) {
+            dispatchTileUpdateNow(curMode, curPeers, curRssi, curSaved, now);
         } else if (!tileUpdatePending) {
             tileUpdatePending = true;
             long delay = TILE_UPDATE_MIN_INTERVAL_MS - elapsed;
@@ -1146,18 +1283,20 @@ public final class OffGridLoraEngine {
                     LinkMode m = mode;
                     int p = peerTable.size();
                     int r = (m == LinkMode.BLE_MESHTASTIC) ? bleRssi : lastRssi;
-                    if (m != lastTileMode || p != lastTilePeerCount || r != lastTileRssi) {
-                        dispatchTileUpdateNow(m, p, r, System.currentTimeMillis());
+                    String s = (savedRadioAddr == null) ? "" : savedRadioAddr;
+                    if (m != lastTileMode || p != lastTilePeerCount || r != lastTileRssi || !s.equals(lastTileSavedAddr)) {
+                        dispatchTileUpdateNow(m, p, r, s, System.currentTimeMillis());
                     }
                 }
             }, delay);
         }
     }
 
-    private void dispatchTileUpdateNow(LinkMode curMode, int curPeers, int curRssi, long now) {
+    private void dispatchTileUpdateNow(LinkMode curMode, int curPeers, int curRssi, String curSaved, long now) {
         lastTileMode = curMode;
         lastTilePeerCount = curPeers;
         lastTileRssi = curRssi;
+        lastTileSavedAddr = curSaved;
         lastTileUpdateMs = now;
         try {
             TileService.getUpdater(appCtx).requestUpdate(OffGridTileService.class);

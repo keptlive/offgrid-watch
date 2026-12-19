@@ -1,22 +1,36 @@
-# OffGrid Watch — Standalone Wear OS LoRa BLE Messenger
+# OffGrid Radio — Wear OS Heltec V4 / LoRa Radio Manager & RF Diagnostics
 
-**OffGrid Watch** (`com.iwearlink.offgrid`) turns a Wear OS 3/4/5 smartwatch into an off-grid LoRa radio messenger connected directly over Bluetooth Low Energy to a **Heltec WiFi LoRa 32 V4** (`0.4.1-mesh` / Croton Mesh) or standard **RNode** KISS radio — with **zero phone, zero cell service, zero Internet permission, and zero Location permission**.
+**OffGrid Radio** (`com.iwearlink.offgrid`, v2.0.0) is the dedicated Wear OS 3/4/5 radio management, pairing, RF preset, and signal diagnostics companion for **Heltec WiFi LoRa 32 V4** (`0.4.1-mesh` / Croton Mesh) and standard **RNode** KISS BLE transceivers — with **zero phone, zero cell service, zero Internet permission, and zero Location permission on Wear OS 3.5+**.
 
-Part of the **iWear Watch Suite**, linking seamlessly with **iWear Link Pro** (`com.iwearlink.watch`).
+Part of the **iWear Watch Suite**, pairing cleanly with:
+- **OffGrid Messages** (`com.iwearlink.messages`) — standalone off-grid LoRa messenger (1-tap BLE handoff!)
+- **iWear Link Pro** (`com.iwearlink.watch`) — standalone iPhone ANCS/calls/media watch bridge
 
-## Features (v1.0.0)
-- **Pure-Java RNode KISS + Croton Wire Codec (`LoraKissCodec`):** Full KISS framing (`FEND/FESC/TFEND/TFESC`), streaming `KissDecoder` for arbitrary BLE 20-byte MTU splits, RNode `CMD_DATA / CMD_STAT_RSSI / CMD_STAT_SNR / CMD_DETECT / CMD_CROTON_INFO`, wire-compatible `C:` chat & `P:` ping + Heltec V4 `0.4.1-mesh` Reticulum `CM` chat/peer frames, and FCC Part 15.247 DTS preset metadata (`918.5 MHz · SF12 / 500 kHz DTS`).
-- **BLE LoRa Radio Engine (`OffGridLoraEngine`):** Scans and prioritizes Nordic UART (`6e400001-b5a3-f393-e0a9-e50e24dcca9e`), detects Meshtastic (`6ba1b218-15a8-461f-9fa8-5dcae273eafd`), negotiates MTU 247, chunks outgoing GATT writes, tracks live RSSI/SNR + heard peers, persists callsign, and provides a full **Demo Loopback Mode** for testing without hardware.
-- **Optional Background Link (`LoraLinkService`):** `connectedDevice` foreground service keeping the Heltec V4 BLE connection alive and posting wrist alerts when incoming LoRa messages arrive.
-- **Round AMOLED Watch UI (`MainActivity`) & Jetpack Tile (`OffGridTileService`):** Pure `#000000` UI with **Chat**, **Radio**, and **Setup** tabs, voice-dictation compose box, quick wrist send pills (`Ping`, `OK`, `Check in`, `On my way`, `Need help`), and a 1-tap **iWear Link Pro** suite card.
+## What's New in v2.0.0 (`versionCode=3`)
+- **Management-First 3-Tab Watch UI (`MainActivity`):** Pure `#000000` round-AMOLED layout with **Radio** (home), **RF Config**, and **Suite** tabs plus full rotary bezel/crown scrolling.
+- **Persisted Default Radio & Active Channel (`OffGridLoraEngine`):** Automatically saves the paired Heltec V4 / RNode address & name on clean connect (`getSavedRadioAddr()`, `getSavedRadioName()`, `connectSavedRadio()`, `forgetSavedRadio()`) and persists normalized mesh channels (`croton`, `town`, `field`, or custom via `getActiveChannel()` / `setActiveChannel()`).
+- **Clean 1-Tap Handoff to OffGrid Messages:** Captures active/saved radio address, radio name, callsign, and channel, cleanly calls `engine.disconnect()` and stops `LoraLinkService` to eliminate BLE slot contention, and launches `com.iwearlink.messages` with full handoff extras.
+- **Live RF & BLE Diagnostics:** Real-time RF RSSI (dBm), SNR (dB), BLE RSSI, firmware version & board role (`base`/`relay`/`field`), heard mesh peers, FCC Part 15.247 DTS preset (`918.5 MHz · SF12 / 500 kHz DTS`) with `base`/`relay` lock safety, and a compact last-10 RF activity log.
+- **Updated Wear OS Tile (`OffGridTileService`):** Displays `OffGrid Radio`, live RSSI/node status, primary `Radio` pill, and secondary `RF Config` / `Suite` pills.
 
-## Cross-App Suite Intent Contract
-- **Target sibling package:** `com.iwearlink.watch` (**iWear Link Pro**)
-- **Incoming extras accepted by `com.iwearlink.offgrid.MainActivity`:**
-  - `com.iwearlink.offgrid.EXTRA_FROM_SUITE` (`String`, e.g. `"com.iwearlink.watch"`)
-  - `com.iwearlink.offgrid.EXTRA_OPEN_TAB` (`String`: `"chat"`, `"radio"`, or `"setup"`)
-- **Outgoing extra sent when launching `com.iwearlink.watch`:**
-  - `com.iwearlink.watch.EXTRA_FROM_SUITE` = `"com.iwearlink.offgrid"`
+## Cross-App Handoff & Suite Intent Contract
+
+### Outgoing Handoff to OffGrid Messages (`com.iwearlink.messages`)
+When launching `com.iwearlink.messages` (`MainActivity`), OffGrid Radio cleanly releases BLE (`LoraLinkService.stop()` + `engine.disconnect()`) and passes:
+- `com.iwearlink.messages.EXTRA_RADIO_ADDR` (`String` — active or saved BLE MAC address)
+- `com.iwearlink.messages.EXTRA_RADIO_NAME` (`String` — active or saved radio name)
+- `com.iwearlink.messages.EXTRA_CALLSIGN` (`String` — configured callsign)
+- `com.iwearlink.messages.EXTRA_CHANNEL` (`String` — normalized active mesh channel)
+- `com.iwearlink.messages.EXTRA_FROM_SUITE` (`String` = `"com.iwearlink.offgrid"`)
+
+If `com.iwearlink.messages` is not installed, opens `https://keptlive.github.io/iwear-fdroid/` (falling back to `market://details?id=com.iwearlink.messages`).
+
+### Outgoing Launch to iWear Link Pro (`com.iwearlink.watch`)
+- `com.iwearlink.watch.EXTRA_FROM_SUITE` = `"com.iwearlink.offgrid"`
+
+### Incoming Extras Accepted by `com.iwearlink.offgrid.MainActivity`
+- `com.iwearlink.offgrid.EXTRA_FROM_SUITE` (`String`, e.g. `"com.iwearlink.messages"` or `"com.iwearlink.watch"`)
+- `com.iwearlink.offgrid.EXTRA_OPEN_TAB` (`String`: `"radio"`, `"rf"` / `"config"`, `"suite"` / `"setup"`, or legacy `"chat"` → `"radio"`)
 
 ## Build & Test
 

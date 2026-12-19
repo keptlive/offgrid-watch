@@ -1,1 +1,1 @@
-Standalone Wear OS LoRa BLE messenger for Heltec V4 & RNode off-grid radios.
+Heltec V4 & RNode LoRa radio manager, RF config & diagnostics for Wear OS.

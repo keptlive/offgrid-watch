@@ -18,11 +18,12 @@ import com.google.common.util.concurrent.ListenableFuture;
 import java.util.Locale;
 
 /**
- * Jetpack Wear OS Tile for OffGrid Watch — instant wrist access to LoRa Chat, Radio scan, and Setup.
+ * Jetpack Wear OS Tile for OffGrid Radio — live Heltec V4 RSSI/node status and 1-tap access to
+ * Radio, RF Config, and Suite.
  */
 public final class OffGridTileService extends TileService {
 
-    private static final String RESOURCES_VERSION = "1";
+    private static final String RESOURCES_VERSION = "2";
 
     private static final int COL_BG      = 0xFF000000;
     private static final int COL_CARD    = 0xFF121821;
@@ -66,8 +67,8 @@ public final class OffGridTileService extends TileService {
         int statusColor;
         if (engine.mode == OffGridLoraEngine.LinkMode.BLE_RNODE) {
             statusLine = (engine.lastRssi != 0)
-                    ? String.format(Locale.US, "V4 Linked · %d dBm", engine.lastRssi)
-                    : String.format(Locale.US, "V4 Linked · %d peers", engine.getPeerCount());
+                    ? String.format(Locale.US, "V4 · %d dBm · %dp", engine.lastRssi, engine.getPeerCount())
+                    : String.format(Locale.US, "%s · %dp", engine.deviceName, engine.getPeerCount());
             statusColor = COL_EMERALD;
         } else if (engine.mode == OffGridLoraEngine.LinkMode.BLE_MESHTASTIC) {
             statusLine = (engine.bleRssi != 0)
@@ -75,8 +76,13 @@ public final class OffGridTileService extends TileService {
                     : "Mesh BLE Linked";
             statusColor = COL_CYAN;
         } else if (engine.mode == OffGridLoraEngine.LinkMode.DEMO) {
-            statusLine = String.format(Locale.US, "Demo · %d peers", engine.getPeerCount());
+            statusLine = String.format(Locale.US, "Demo · %d dBm · %dp", engine.lastRssi, engine.getPeerCount());
             statusColor = COL_AMBER;
+        } else if (engine.hasSavedRadio()) {
+            String saved = engine.getSavedRadioName().isEmpty()
+                    ? engine.getSavedRadioAddr() : engine.getSavedRadioName();
+            statusLine = "Saved: " + saved;
+            statusColor = COL_CYAN;
         } else {
             statusLine = "918.5 MHz LoRa Radio";
             statusColor = COL_CYAN;
@@ -86,22 +92,22 @@ public final class OffGridTileService extends TileService {
                 .setWidth(DimensionBuilders.wrap())
                 .setHeight(DimensionBuilders.wrap())
                 .setHorizontalAlignment(LayoutElementBuilders.HORIZONTAL_ALIGN_CENTER)
-                .addContent(text("OffGrid Watch", 15f, COL_WHITE, LayoutElementBuilders.FONT_WEIGHT_BOLD))
+                .addContent(text("OffGrid Radio", 15f, COL_WHITE, LayoutElementBuilders.FONT_WEIGHT_BOLD))
                 .addContent(vSpacer(3f))
                 .addContent(text(statusLine, 10.5f, statusColor, LayoutElementBuilders.FONT_WEIGHT_MEDIUM))
                 .addContent(vSpacer(10f))
-                .addContent(actionPill("Open Chat", 144f, 38f, 19f, COL_EMERALD, COL_INK, 12.5f,
-                        "tile_chat", MainActivity.TAB_NAME_CHAT))
+                .addContent(actionPill("Radio", 144f, 38f, 19f, COL_EMERALD, COL_INK, 12.5f,
+                        "tile_radio", MainActivity.TAB_NAME_RADIO))
                 .addContent(vSpacer(7f))
                 .addContent(new LayoutElementBuilders.Row.Builder()
                         .setWidth(DimensionBuilders.wrap())
                         .setHeight(DimensionBuilders.wrap())
                         .setVerticalAlignment(LayoutElementBuilders.VERTICAL_ALIGN_CENTER)
-                        .addContent(actionPill("Radio", 70f, 34f, 17f, COL_CARD_HI, COL_WHITE, 11f,
-                                "tile_radio", MainActivity.TAB_NAME_RADIO))
+                        .addContent(actionPill("RF Config", 76f, 34f, 17f, COL_CARD_HI, COL_WHITE, 10.5f,
+                                "tile_config", MainActivity.TAB_NAME_CONFIG))
                         .addContent(hSpacer(6f))
-                        .addContent(actionPill("Setup", 68f, 34f, 17f, COL_CARD, COL_MUTED, 11f,
-                                "tile_setup", MainActivity.TAB_NAME_SETUP))
+                        .addContent(actionPill("Suite", 62f, 34f, 17f, COL_CARD, COL_MUTED, 10.5f,
+                                "tile_suite", MainActivity.TAB_NAME_SUITE))
                         .build())
                 .build();
 

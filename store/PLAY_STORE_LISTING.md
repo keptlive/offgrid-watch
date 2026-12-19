@@ -1,28 +1,28 @@
-# Google Play Store Release Kit — OffGrid Watch (Wear OS)
+# Google Play Store Release Kit — OffGrid Radio (Wear OS)
 
 ## Store Listing Copy
 
-- **App Name (max 30 chars):** `OffGrid Watch`
+- **App Name (max 30 chars):** `OffGrid Radio`
 - **Short Description (max 80 chars):**
-  `Off-grid LoRa radio messenger on Wear OS for Heltec V4 & RNode BLE — zero cell.`
+  `Heltec V4 & RNode LoRa radio manager, RF config & diagnostics for Wear OS.`
 - **Full Description:**
-  **OffGrid Watch** turns your Wear OS smartwatch (Galaxy Watch 4/5/6/7, Pixel Watch, and Wear OS 3+ watches) into a direct off-grid LoRa radio messenger — connecting over local Bluetooth Low Energy to a **Heltec WiFi LoRa 32 V4** or **RNode** transceiver with **zero phone, zero cell service, and zero cloud servers**.
+  **OffGrid Radio** (`com.iwearlink.offgrid`) is the dedicated Wear OS smartwatch companion for managing, pairing, configuring, and diagnosing **Heltec WiFi LoRa 32 V4** (`0.4.1-mesh` / Croton Mesh) and **RNode** Bluetooth Low Energy LoRa transceivers — with **zero phone, zero cell service, and zero cloud servers**.
 
   ### Key Features
-  - **Direct Watch-to-LoRa BLE Link:** Connects straight from your wrist to Heltec V4 (`0.4.1-mesh` / Croton Mesh) and standard RNode Nordic UART (`6e400001`) KISS radios — plus automatic detection of nearby Meshtastic (`6ba1b218`) BLE nodes.
-  - **Fast Wrist Messaging & Voice Dictation:** Tap quick-send pills (**Ping**, **OK**, **Check in**, **On my way**, **Need help**) or dictate/type custom messages directly on your watch.
-  - **Live RF Signal Telemetry:** View real-time LoRa RSSI (dBm), SNR (dB), and heard off-grid peers with signal health indicators.
-  - **FCC Part 15.247 DTS Ready:** Built-in unlicensed US 915 MHz DTS preset metadata (`918.5 MHz · SF12 / 500 kHz DTS`) with one-tap configuration for field nodes.
-  - **Wear OS Tile & Optional Background Link:** Add the **OffGrid LoRa** Tile to your carousel for one-tap chat/radio access, and enable the optional `connectedDevice` foreground link to receive incoming LoRa message notifications while your screen sleeps.
-  - **Built-In Demo Loopback Mode:** Explore the complete messaging experience, simulated peers, and live KISS codec even before pairing LoRa hardware.
-  - **100% Private & Offline:** Requests **zero Internet** and **zero Location** permissions.
-  - **Seamless iWear Suite Integration:** Pairs cleanly with **iWear Link Pro** (`com.iwearlink.watch`) when installed on your watch.
+  - **Radio Home & Saved Default Pairing:** Scan nearby Nordic UART (`6e400001`) Heltec V4 / RNode KISS radios (plus automatic Meshtastic `6ba1b218` BLE detection), persist your default paired radio for 1-tap reconnect, inspect firmware & board role (`base`/`relay`/`field`), and send live RF pings.
+  - **Live RF & BLE Diagnostics:** Monitor real-time LoRa RSSI (dBm), SNR (dB), BLE RSSI, heard mesh peers with signal badges, and a compact last-10 RF activity log.
+  - **1-Tap Clean Handoff to OffGrid Messages:** Tap **Open OffGrid Messages** to cleanly disconnect BLE (preventing BLE slot contention) and pass your saved Heltec V4, callsign, and active channel directly to **OffGrid Messages** (`com.iwearlink.messages`).
+  - **RF Configuration & FCC Part 15.247 DTS Preset:** Edit your callsign, switch mesh channels (`croton`, `town`, `field`, or custom), and push the unlicensed US 915 MHz DTS preset (`918.5 MHz · SF12 / 500 kHz DTS`) while honoring firmware-locked `base`/`relay` nodes.
+  - **Wear OS Tile & Optional Background Link:** Add the **OffGrid Radio** Tile to your watch carousel for instant status and 1-tap access to **Radio**, **RF Config**, and **Suite**, and toggle the optional `connectedDevice` foreground service for background link monitoring.
+  - **Built-In Demo Loopback Mode:** Test live RF metrics, simulated mesh peers, and KISS framing without physical hardware.
+  - **100% Private & Offline:** Requests **zero Internet** permission, zero analytics, and zero Location permission on Wear OS 3.5+ (API 31+).
+  - **iWear Watch Suite Ready:** Connects seamlessly with **OffGrid Messages** (`com.iwearlink.messages`) and **iWear Link Pro** (`com.iwearlink.watch`).
 
   ### Requirements
   - Wear OS 3.0+ smartwatch (API 30+).
-  - For live over-the-air LoRa radio messaging: a BLE-enabled Heltec V4 / RNode LoRa transceiver (use built-in **Demo Mode** to test without hardware).
+  - For live over-the-air LoRa radio management: a BLE-enabled Heltec V4 / RNode LoRa transceiver (use built-in **Demo Mode** to explore without hardware).
 
-  *Independent off-grid radio utility.*
+  *Independent off-grid radio management utility.*
 
 ---
 
@@ -30,16 +30,16 @@
 
 1. **Form Factor & Bundle:**
    - Enable **Wear OS** form factor in Google Play Console.
-   - Upload `build/offgrid-watch-1.0.0-release.aab` (signed with `/root/.android/offgrid-watch-upload.keystore` — back up this keystore securely!).
+   - Upload `build/offgrid-watch-2.0.0-release.aab` (signed with `/root/.android/offgrid-watch-upload.keystore` — keep the same upload key across releases for seamless updates!).
 2. **Data Safety Form:**
    - "Does your app collect or share any of the required user data types?" → **No** (no `INTERNET` permission, no analytics, no accounts).
 3. **Foreground Service Declaration (`connectedDevice`):**
-   - Purpose: Optional user-toggled local Bluetooth LE connection to a nearby Heltec V4 / RNode LoRa radio so incoming off-grid text messages trigger watch notifications while the screen is off.
-   - Demo video: Open app → tap **Radio** → toggle **Bg Link: On** → show ongoing notification + tap **Demo** → send **Ping** → incoming LoRa reply notification.
+   - Purpose: Optional user-toggled local Bluetooth LE connection to a nearby Heltec V4 / RNode LoRa transceiver to monitor RF link status and incoming pings while the watch display sleeps.
+   - Demo video: Open app → tap **RF Config** → toggle **Bg Link: On** → show ongoing notification → switch to **Radio** → tap **Demo Mode** → tap **Send RF Ping**.
 4. **Store Assets:**
    - **App Icon:** `512 × 512 px` PNG (`store/icon-512.png`, generated by `scripts/render-assets.py`).
    - **Tile Preview:** `res/drawable-nodpi/tile_preview.png`.
-   - **Wear OS Screenshots:** At least 2 circular `450 × 450 px` PNG screenshots on `#000000` black background (Chat in Demo Mode + Radio peers/nodes + Setup suite card).
+   - **Wear OS Screenshots:** At least 2 circular `450 × 450 px` PNG screenshots on `#000000` black background (Radio home with Demo telemetry & OffGrid Messages CTA + RF Config channel/DTS/log + Suite companion cards).
    - **Privacy Policy URL:** Host `store/PRIVACY_POLICY.md` at your public HTTPS URL before submitting.
-5. **Cross-App Suite Link:**
-   - Automatically detects `com.iwearlink.watch` (**iWear Link Pro**) via `<queries>` and switches the Setup suite card between **Open iWear Link Pro** and **Get iWear Link Pro**.
+5. **Cross-App Suite Integration:**
+   - Declares `<queries>` visibility for both `com.iwearlink.messages` (**OffGrid Messages**) and `com.iwearlink.watch` (**iWear Link Pro**), automatically switching between **Open** and **Get** actions.

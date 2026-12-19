@@ -165,7 +165,7 @@ public final class LoraLinkService extends Service implements OffGridLoraEngine.
         PendingIntent pi = PendingIntent.getActivity(
                 this, 0, open, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
 
-        String title = "OffGrid Watch · " + engine.mode.label;
+        String title = "OffGrid Radio · " + engine.mode.label;
         String detail = engine.isConnected()
                 ? String.format(Locale.US, "%s · %d peers", engine.deviceName, engine.getPeerCount())
                 : engine.statusText;
@@ -183,7 +183,7 @@ public final class LoraLinkService extends Service implements OffGridLoraEngine.
         if (nm == null) return;
         Intent open = new Intent(this, MainActivity.class);
         open.addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP);
-        open.putExtra(MainActivity.EXTRA_OPEN_TAB, MainActivity.TAB_NAME_CHAT);
+        open.putExtra(MainActivity.EXTRA_OPEN_TAB, MainActivity.TAB_NAME_CONFIG);
         PendingIntent pi = PendingIntent.getActivity(
                 this, 10 + (msgSeq % 20), open, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
 

@@ -1,0 +1,4 @@
+- Rebranded to OffGrid Radio v2.0.0 — dedicated Heltec V4 / RNode LoRa radio manager & RF diagnostics app
+- New 3-tab watch UI: Radio (home), RF Config, and Suite with live RSSI/SNR/BLE RSSI & firmware/role status
+- Persists paired default radio & active mesh channel (croton/town/field/custom) with 1-tap Reconnect Saved & Forget
+- Added clean 1-tap BLE handoff to OffGrid Messages (releases BLE cleanly) and updated OffGrid Radio Wear OS Tile

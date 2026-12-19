@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build signed standalone Wear OS APK for OffGrid Watch (for Galaxy Watch / Pixel Watch ADB sideload).
+# Build signed standalone Wear OS APK for OffGrid Radio (com.iwearlink.offgrid).
 set -euo pipefail
 cd "$(dirname "$0")"
 
@@ -59,7 +59,7 @@ if [ ! -f "$KEYSTORE" ]; then
 fi
 
 mkdir -p build
-OUT="build/offgrid-watch-1.1.0.apk"
+OUT="build/offgrid-watch-2.0.0.apk"
 apksigner sign --ks "$KEYSTORE" --ks-key-alias "$KEY_ALIAS" --ks-pass "pass:$KEY_PASS" \
     --out "$OUT" "$B/app.aligned.apk"
 apksigner verify "$OUT"

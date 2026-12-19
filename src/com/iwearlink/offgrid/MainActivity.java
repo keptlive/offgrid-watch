@@ -37,23 +37,41 @@ import java.util.List;
 import java.util.Locale;
 
 /**
- * OffGrid Watch — Standalone Round-AMOLED Wear OS LoRa BLE Messenger.
+ * OffGrid Radio v2.0.0 — Dedicated Wear OS Heltec V4 / LoRa Radio Management & RF Diagnostics App.
  *
- * Pure black (#000000) circular-safe UI matching the iWear studio visual language:
- *  - Chat  : Live RSSI/SNR pill, quick wrist send pills, voice-dictation compose box, message feed
- *  - Radio : Scan nearby Heltec V4 / RNode / Meshtastic BLE nodes, heard Peers list, Demo Mode
- *  - Setup : Callsign editor, FCC Part 15.247 DTS preset card, and 1-tap iWear Link Pro suite bridge
+ * Pure black (#000000) circular-safe AMOLED UI matching the iWear Studio visual language:
+ *  - Radio     : Live Heltec V4 status, firmware/role, RSSI/SNR/BLE RSSI/Peers, 1-tap handoff to
+ *                OffGrid Messages (cleanly releasing BLE), quick RF controls, node scanner & peers
+ *  - RF Config : Callsign, active mesh channel presets/custom, FCC Part 15.247 DTS preset apply,
+ *                Background Link toggle, Forget Saved Radio, and compact last-10 RF activity log
+ *  - Suite     : Companion cards for OffGrid Messages & iWear Link Pro, plus About v2.0.0
  */
 public final class MainActivity extends Activity implements OffGridLoraEngine.Listener {
 
-    // Cross-App Suite Contract (shared with iWear Link Pro)
-    public static final String IWEAR_PRO_PACKAGE      = "com.iwearlink.watch";
-    public static final String EXTRA_FROM_SUITE       = "com.iwearlink.offgrid.EXTRA_FROM_SUITE";
-    public static final String IWEAR_PRO_FROM_SUITE   = "com.iwearlink.watch.EXTRA_FROM_SUITE";
-    public static final String EXTRA_OPEN_TAB         = "com.iwearlink.offgrid.EXTRA_OPEN_TAB";
-    public static final String TAB_NAME_CHAT          = "chat";
-    public static final String TAB_NAME_RADIO         = "radio";
-    public static final String TAB_NAME_SETUP         = "setup";
+    // Cross-App Handoff Contract — OffGrid Messages (sibling standalone LoRa messenger)
+    public static final String OFFGRID_MESSAGES_PACKAGE = "com.iwearlink.messages";
+    public static final String MSG_EXTRA_RADIO_ADDR     = "com.iwearlink.messages.EXTRA_RADIO_ADDR";
+    public static final String MSG_EXTRA_RADIO_NAME     = "com.iwearlink.messages.EXTRA_RADIO_NAME";
+    public static final String MSG_EXTRA_CALLSIGN       = "com.iwearlink.messages.EXTRA_CALLSIGN";
+    public static final String MSG_EXTRA_CHANNEL        = "com.iwearlink.messages.EXTRA_CHANNEL";
+    public static final String MSG_EXTRA_FROM_SUITE     = "com.iwearlink.messages.EXTRA_FROM_SUITE";
+
+    // Cross-App Suite Contract — iWear Link Pro (sibling iPhone ANCS/calls/media bridge)
+    public static final String IWEAR_PRO_PACKAGE        = "com.iwearlink.watch";
+    public static final String IWEAR_PRO_FROM_SUITE     = "com.iwearlink.watch.EXTRA_FROM_SUITE";
+
+    // Incoming intent extras accepted by OffGrid Radio
+    public static final String EXTRA_FROM_SUITE         = "com.iwearlink.offgrid.EXTRA_FROM_SUITE";
+    public static final String EXTRA_OPEN_TAB           = "com.iwearlink.offgrid.EXTRA_OPEN_TAB";
+    public static final String TAB_NAME_RADIO           = "radio";
+    public static final String TAB_NAME_RF              = "rf";
+    public static final String TAB_NAME_CONFIG          = "config";
+    public static final String TAB_NAME_SUITE           = "suite";
+    public static final String TAB_NAME_SETUP           = "setup";
+    public static final String TAB_NAME_CHAT            = "chat"; // legacy alias -> radio
+
+    public static final String FDROID_REPO_URL          = "https://keptlive.github.io/iwear-fdroid/";
+    private static final String[] CHANNEL_PRESETS       = {"croton", "town", "field"};
 
     private static final int REQ_BT_PERMS   = 501;
     private static final int REQ_NOTIF_PERM = 502;
@@ -72,14 +90,15 @@ public final class MainActivity extends Activity implements OffGridLoraEngine.Li
     private static final int C_CORAL    = 0xFFEF4444;
     private static final int C_INK      = 0xFF061018;
 
-    private static final int TAB_CHAT  = 0;
-    private static final int TAB_RADIO = 1;
-    private static final int TAB_SETUP = 2;
+    private static final int TAB_RADIO  = 0;
+    private static final int TAB_CONFIG = 1;
+    private static final int TAB_SUITE  = 2;
 
     private OffGridLoraEngine engine;
-    private int activeTab = TAB_CHAT;
+    private int activeTab = TAB_RADIO;
     private boolean activityResumed = false;
     private boolean pendingScanAfterPerm = false;
+    private boolean pendingReconnectAfterPerm = false;
     private boolean pendingServiceAfterPerm = false;
     private String suiteReferrer = "";
     private final SimpleDateFormat hhmmFmt = new SimpleDateFormat("HH:mm", Locale.US);
@@ -87,24 +106,30 @@ public final class MainActivity extends Activity implements OffGridLoraEngine.Li
     // Top chrome
     private final Button[] tabBtns = new Button[3];
     private TextView linkPill;
-    private View chatPane, radioPane, setupPane;
+    private View radioPane, configPane, suitePane;
 
-    // Chat pane views
-    private LinearLayout chatOnboardingHost;
-    private EditText composeEdit;
-    private LinearLayout chatFeedContainer;
-
-    // Radio pane views
-    private TextView radioModeTxt, radioBoardTxt, radioMetricsTxt;
-    private Button scanBtn, disconnectBtn, demoBtn, bgServiceBtn;
+    // Tab 1: Radio pane views
+    private TextView radioModeTxt, radioRoleTxt, radioPhyTxt, radioMetricsTxt;
+    private Button radioMessagesCtaBtn;
+    private TextView radioMessagesHintTxt;
+    private Button scanBtn, reconnectBtn, pingBtn, disconnectBtn, demoBtn;
     private LinearLayout scannedNodesContainer, peersContainer;
 
-    // Setup pane views
+    // Tab 2: RF Config pane views
     private EditText callsignEdit;
+    private final Button[] channelPresetBtns = new Button[CHANNEL_PRESETS.length];
+    private EditText channelEdit;
     private TextView fccDetailTxt;
     private Button applyDtsBtn;
-    private TextView suiteStatusTxt;
-    private Button suiteActionBtn;
+    private TextView savedRadioInfoTxt;
+    private Button bgServiceBtn, forgetRadioBtn;
+    private LinearLayout rfLogContainer;
+
+    // Tab 3: Suite pane views
+    private TextView messagesSuiteStatusTxt;
+    private Button messagesSuiteActionBtn;
+    private TextView proSuiteStatusTxt;
+    private Button proSuiteActionBtn;
 
     private int dp(float v) {
         return Math.round(TypedValue.applyDimension(
@@ -116,7 +141,7 @@ public final class MainActivity extends Activity implements OffGridLoraEngine.Li
         super.onCreate(savedInstanceState);
         engine = OffGridLoraEngine.get(this);
         setContentView(buildRootLayout());
-        selectTab(TAB_CHAT);
+        selectTab(TAB_RADIO);
         handleIncomingIntent(getIntent());
     }
 
@@ -132,15 +157,21 @@ public final class MainActivity extends Activity implements OffGridLoraEngine.Li
         String fromSuite = intent.getStringExtra(EXTRA_FROM_SUITE);
         if (fromSuite != null && !fromSuite.trim().isEmpty()) {
             suiteReferrer = fromSuite.trim();
-            toast("Opened from iWear Link Suite");
+            if (OFFGRID_MESSAGES_PACKAGE.equals(suiteReferrer)) {
+                toast("Opened from OffGrid Messages");
+            } else if (IWEAR_PRO_PACKAGE.equals(suiteReferrer)) {
+                toast("Opened from iWear Link Pro");
+            } else {
+                toast("Opened from iWear Link Suite");
+            }
         }
         String openTab = intent.getStringExtra(EXTRA_OPEN_TAB);
-        if (TAB_NAME_RADIO.equalsIgnoreCase(openTab)) {
+        if (TAB_NAME_RF.equalsIgnoreCase(openTab) || TAB_NAME_CONFIG.equalsIgnoreCase(openTab)) {
+            selectTab(TAB_CONFIG);
+        } else if (TAB_NAME_SUITE.equalsIgnoreCase(openTab) || TAB_NAME_SETUP.equalsIgnoreCase(openTab)) {
+            selectTab(TAB_SUITE);
+        } else if (TAB_NAME_RADIO.equalsIgnoreCase(openTab) || TAB_NAME_CHAT.equalsIgnoreCase(openTab)) {
             selectTab(TAB_RADIO);
-        } else if (TAB_NAME_SETUP.equalsIgnoreCase(openTab)) {
-            selectTab(TAB_SETUP);
-        } else if (TAB_NAME_CHAT.equalsIgnoreCase(openTab)) {
-            selectTab(TAB_CHAT);
         }
     }
 
@@ -171,13 +202,13 @@ public final class MainActivity extends Activity implements OffGridLoraEngine.Li
     }
 
     private void updateUiForegroundFlag() {
-        engine.uiInForeground = activityResumed && (activeTab == TAB_CHAT);
+        engine.uiInForeground = activityResumed;
     }
 
     private View getActivePane() {
-        if (activeTab == TAB_RADIO) return radioPane;
-        if (activeTab == TAB_SETUP) return setupPane;
-        return chatPane;
+        if (activeTab == TAB_CONFIG) return configPane;
+        if (activeTab == TAB_SUITE) return suitePane;
+        return radioPane;
     }
 
     private void focusActivePane() {
@@ -196,24 +227,28 @@ public final class MainActivity extends Activity implements OffGridLoraEngine.Li
         root.setBackgroundColor(C_BG);
         root.setPadding(sidePad, dp(16), sidePad, dp(10));
 
-        // 1. Top circular-safe nav tabs: Chat | Radio | Setup
+        // 1. Top circular-safe nav tabs: Radio | RF Config | Suite
         LinearLayout nav = new LinearLayout(this);
         nav.setOrientation(LinearLayout.HORIZONTAL);
         nav.setGravity(Gravity.CENTER);
-        String[] labels = {"Chat", "Radio", "Setup"};
+        String[] labels = {"Radio", "RF Config", "Suite"};
+        float[] weights = {0.95f, 1.25f, 0.85f};
         for (int i = 0; i < 3; i++) {
             final int idx = i;
-            Button b = makePillButton(labels[i], C_CARD, C_MUTED, 10.5f);
-            b.setPadding(dp(6), dp(5), dp(6), dp(5));
+            Button b = makePillButton(labels[i], C_CARD, C_MUTED, 10f);
+            b.setSingleLine(true);
+            b.setEllipsize(TextUtils.TruncateAt.END);
+            b.setPadding(dp(4), dp(5), dp(4), dp(5));
             b.setOnClickListener(v -> selectTab(idx));
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, weights[i]);
             lp.setMargins(dp(2), 0, dp(2), 0);
             nav.addView(b, lp);
             tabBtns[i] = b;
         }
         LinearLayout.LayoutParams navLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        navLp.setMargins(dp(12), 0, dp(12), dp(6));
+        navLp.setMargins(dp(10), 0, dp(10), dp(6));
         root.addView(nav, navLp);
 
         // 2. Live RSSI/SNR link pill
@@ -234,225 +269,145 @@ public final class MainActivity extends Activity implements OffGridLoraEngine.Li
 
         // 3. Content host
         FrameLayout contentHost = new FrameLayout(this);
-        chatPane  = buildChatPane();
-        radioPane = buildRadioPane();
-        setupPane = buildSetupPane();
-        contentHost.addView(chatPane);
+        radioPane  = buildRadioPane();
+        configPane = buildConfigPane();
+        suitePane  = buildSuitePane();
         contentHost.addView(radioPane);
-        contentHost.addView(setupPane);
+        contentHost.addView(configPane);
+        contentHost.addView(suitePane);
         root.addView(contentHost, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
         return root;
     }
 
-    // ------------------------------------------------------------------ Tab 1: Chat
-
-    private View buildChatPane() {
-        ScrollView sv = makeRoundScrollView();
-        LinearLayout col = new LinearLayout(this);
-        col.setOrientation(LinearLayout.VERTICAL);
-        col.setPadding(0, dp(2), 0, dp(36));
-
-        // Optional onboarding card when disconnected & empty
-        chatOnboardingHost = new LinearLayout(this);
-        chatOnboardingHost.setOrientation(LinearLayout.VERTICAL);
-        col.addView(chatOnboardingHost, fullWidthLp(0));
-
-        // Quick wrist send pills: Row 1 (Ping | OK | Check in), Row 2 (On my way | Need help)
-        LinearLayout qRow1 = new LinearLayout(this);
-        qRow1.setOrientation(LinearLayout.HORIZONTAL);
-        qRow1.addView(makeQuickSendBtn("Ping", C_CARD_HI, C_EMERALD, true, null), weightMarginLp(1f, dp(2)));
-        qRow1.addView(makeQuickSendBtn("OK", C_CARD_HI, C_CYAN, false, "OK"), weightMarginLp(0.8f, dp(2)));
-        qRow1.addView(makeQuickSendBtn("Check in", C_CARD_HI, C_WHITE, false, "Check in"), weightMarginLp(1.2f, dp(2)));
-        col.addView(qRow1, fullWidthLp(dp(4)));
-
-        LinearLayout qRow2 = new LinearLayout(this);
-        qRow2.setOrientation(LinearLayout.HORIZONTAL);
-        qRow2.addView(makeQuickSendBtn("On my way", C_CARD_HI, C_WHITE, false, "On my way"), weightMarginLp(1.1f, dp(2)));
-        qRow2.addView(makeQuickSendBtn("Need help", C_CARD_HI, C_CORAL, false, "Need help"), weightMarginLp(1f, dp(2)));
-        col.addView(qRow2, fullWidthLp(dp(6)));
-
-        // Compact Wear OS voice-dictation EditText + Send button
-        LinearLayout composeRow = new LinearLayout(this);
-        composeRow.setOrientation(LinearLayout.HORIZONTAL);
-        composeRow.setGravity(Gravity.CENTER_VERTICAL);
-
-        composeEdit = new EditText(this);
-        composeEdit.setHint("Say or type…");
-        composeEdit.setHintTextColor(C_DIM);
-        composeEdit.setTextColor(C_WHITE);
-        composeEdit.setTextSize(11.5f);
-        composeEdit.setSingleLine(true);
-        composeEdit.setFilters(new InputFilter[]{ new InputFilter.LengthFilter(LoraKissCodec.MAX_TEXT_BYTES) });
-        composeEdit.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
-        composeEdit.setImeOptions(EditorInfo.IME_ACTION_SEND);
-        composeEdit.setPadding(dp(10), dp(7), dp(10), dp(7));
-        styleRounded(composeEdit, C_CARD, dp(14), C_LINE);
-        composeEdit.setOnEditorActionListener((tv, actionId, event) -> {
-            if (event != null && event.getKeyCode() == KeyEvent.KEYCODE_ENTER) {
-                if (event.getAction() == KeyEvent.ACTION_DOWN) {
-                    submitComposeText();
-                }
-                return true;
-            }
-            if (actionId == EditorInfo.IME_ACTION_SEND
-                    || actionId == EditorInfo.IME_ACTION_DONE
-                    || actionId == EditorInfo.IME_NULL) {
-                submitComposeText();
-                return true;
-            }
-            return false;
-        });
-
-        Button sendBtn = makePillButton("Send", C_EMERALD, C_INK, 11f);
-        sendBtn.setPadding(dp(10), dp(8), dp(10), dp(8));
-        sendBtn.setOnClickListener(v -> submitComposeText());
-
-        composeRow.addView(composeEdit, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        LinearLayout.LayoutParams sendLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        sendLp.setMargins(dp(5), 0, 0, 0);
-        composeRow.addView(sendBtn, sendLp);
-        col.addView(composeRow, fullWidthLp(dp(8)));
-
-        // Live message feed (newest first, up to 20 messages)
-        chatFeedContainer = new LinearLayout(this);
-        chatFeedContainer.setOrientation(LinearLayout.VERTICAL);
-        col.addView(chatFeedContainer, fullWidthLp(0));
-
-        sv.addView(col);
-        return sv;
-    }
-
-    private Button makeQuickSendBtn(String label, int bg, int fg, boolean isPing, String msgText) {
-        Button b = makePillButton(label, bg, fg, 10.2f);
-        b.setPadding(dp(5), dp(6), dp(5), dp(6));
-        b.setSingleLine(true);
-        b.setEllipsize(TextUtils.TruncateAt.END);
-        b.setOnClickListener(v -> {
-            if (!engine.isConnected()) {
-                toast("Connect V4 or enable Demo in Radio");
-                selectTab(TAB_RADIO);
-                return;
-            }
-            if (isPing) {
-                engine.sendPing();
-                toast("Ping sent");
-            } else {
-                engine.sendMessage(msgText);
-            }
-        });
-        return b;
-    }
-
-    private void submitComposeText() {
-        String txt = composeEdit.getText().toString().trim();
-        if (txt.isEmpty()) {
-            hideImeAndRestoreScrollFocus(composeEdit);
-            return;
-        }
-        if (!engine.isConnected()) {
-            hideImeAndRestoreScrollFocus(composeEdit);
-            toast("Connect Heltec V4 or tap Demo first");
-            selectTab(TAB_RADIO);
-            return;
-        }
-        if (engine.sendMessage(txt)) {
-            composeEdit.setText("");
-        }
-        hideImeAndRestoreScrollFocus(composeEdit);
-    }
-
-    private void saveCallsign() {
-        engine.setCallsign(callsignEdit.getText().toString());
-        callsignEdit.setText(engine.getCallsign());
-        hideImeAndRestoreScrollFocus(callsignEdit);
-        toast("Callsign set to " + engine.getCallsign());
-    }
-
-    private void hideImeAndRestoreScrollFocus(View editor) {
-        if (editor != null) {
-            editor.clearFocus();
-            try {
-                InputMethodManager imm = (InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
-                if (imm != null) imm.hideSoftInputFromWindow(editor.getWindowToken(), 0);
-            } catch (Exception ignored) {}
-        }
-        focusActivePane();
-    }
-
-    // ------------------------------------------------------------------ Tab 2: Radio
+    // ------------------------------------------------------------------ Tab 1: Radio (Home)
 
     private View buildRadioPane() {
         ScrollView sv = makeRoundScrollView();
         LinearLayout col = new LinearLayout(this);
         col.setOrientation(LinearLayout.VERTICAL);
-        col.setPadding(0, dp(2), 0, dp(36));
+        col.setPadding(0, dp(2), 0, dp(38));
 
-        // Status Card
+        // 1. Live Heltec V4 Connection Card
         LinearLayout statusCard = new LinearLayout(this);
         statusCard.setOrientation(LinearLayout.VERTICAL);
-        statusCard.setPadding(dp(11), dp(9), dp(11), dp(10));
+        statusCard.setPadding(dp(11), dp(9), dp(11), dp(9));
         styleRounded(statusCard, C_CARD, dp(14), C_LINE);
 
         radioModeTxt = new TextView(this);
         radioModeTxt.setTextColor(C_WHITE);
-        radioModeTxt.setTextSize(12.5f);
+        radioModeTxt.setTextSize(12.2f);
         radioModeTxt.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
+        radioModeTxt.setSingleLine(true);
+        radioModeTxt.setEllipsize(TextUtils.TruncateAt.END);
         statusCard.addView(radioModeTxt);
 
-        radioBoardTxt = new TextView(this);
-        radioBoardTxt.setTextColor(C_CYAN);
-        radioBoardTxt.setTextSize(10.2f);
-        radioBoardTxt.setPadding(0, dp(2), 0, dp(4));
-        statusCard.addView(radioBoardTxt);
+        radioRoleTxt = new TextView(this);
+        radioRoleTxt.setTextColor(C_CYAN);
+        radioRoleTxt.setTextSize(10.2f);
+        radioRoleTxt.setSingleLine(true);
+        radioRoleTxt.setEllipsize(TextUtils.TruncateAt.END);
+        radioRoleTxt.setPadding(0, dp(2), 0, 0);
+        statusCard.addView(radioRoleTxt);
+
+        radioPhyTxt = new TextView(this);
+        radioPhyTxt.setTextColor(C_AMBER);
+        radioPhyTxt.setTextSize(9.8f);
+        radioPhyTxt.setSingleLine(true);
+        radioPhyTxt.setEllipsize(TextUtils.TruncateAt.END);
+        radioPhyTxt.setPadding(0, dp(1), 0, dp(5));
+        statusCard.addView(radioPhyTxt);
 
         radioMetricsTxt = new TextView(this);
         radioMetricsTxt.setTextColor(C_MUTED);
-        radioMetricsTxt.setTextSize(10f);
+        radioMetricsTxt.setTextSize(9.8f);
         radioMetricsTxt.setTypeface(Typeface.MONOSPACE);
-        radioMetricsTxt.setPadding(0, 0, 0, dp(8));
-        statusCard.addView(radioMetricsTxt);
+        radioMetricsTxt.setPadding(dp(7), dp(5), dp(7), dp(5));
+        styleRounded(radioMetricsTxt, C_CARD_HI, dp(10), C_LINE);
+        statusCard.addView(radioMetricsTxt, fullWidthLp(0));
 
-        LinearLayout btnRow1 = new LinearLayout(this);
-        btnRow1.setOrientation(LinearLayout.HORIZONTAL);
-        scanBtn = makePillButton("Scan V4", C_EMERALD, C_INK, 11f);
+        col.addView(statusCard, fullWidthLp(dp(7)));
+
+        // 2. Prominent Emerald CTA — Handoff to OffGrid Messages (cleanly releases BLE!)
+        radioMessagesCtaBtn = makePillButton("Open OffGrid Messages", C_EMERALD, C_INK, 11.2f);
+        radioMessagesCtaBtn.setPadding(dp(10), dp(9), dp(10), dp(9));
+        radioMessagesCtaBtn.setOnClickListener(v -> openOrInstallOffGridMessages());
+        col.addView(radioMessagesCtaBtn, fullWidthLp(dp(2)));
+
+        radioMessagesHintTxt = new TextView(this);
+        radioMessagesHintTxt.setTextColor(C_DIM);
+        radioMessagesHintTxt.setTextSize(9.2f);
+        radioMessagesHintTxt.setGravity(Gravity.CENTER);
+        radioMessagesHintTxt.setPadding(dp(4), 0, dp(4), dp(6));
+        col.addView(radioMessagesHintTxt, fullWidthLp(0));
+
+        // 3. Quick Radio Controls Card
+        LinearLayout ctrlCard = new LinearLayout(this);
+        ctrlCard.setOrientation(LinearLayout.VERTICAL);
+        ctrlCard.setPadding(dp(9), dp(8), dp(9), dp(8));
+        styleRounded(ctrlCard, C_CARD, dp(14), C_LINE);
+
+        LinearLayout row1 = new LinearLayout(this);
+        row1.setOrientation(LinearLayout.HORIZONTAL);
+        scanBtn = makePillButton("Scan V4", C_EMERALD, C_INK, 10.6f);
+        scanBtn.setSingleLine(true);
+        scanBtn.setEllipsize(TextUtils.TruncateAt.END);
         scanBtn.setOnClickListener(v -> {
             if (engine.isScanning()) engine.stopScan();
             else requestBtPermissionsAndScan();
         });
-        demoBtn = makePillButton("Demo", C_CARD_HI, C_AMBER, 11f);
+        demoBtn = makePillButton("Demo Mode", C_CARD_HI, C_AMBER, 10.6f);
+        demoBtn.setSingleLine(true);
+        demoBtn.setEllipsize(TextUtils.TruncateAt.END);
         demoBtn.setOnClickListener(v -> {
             boolean turnOn = (engine.mode != OffGridLoraEngine.LinkMode.DEMO);
             engine.enableDemoMode(turnOn);
             toast(turnOn ? "Demo Loopback active" : "Demo stopped");
         });
-        btnRow1.addView(scanBtn, weightMarginLp(1.2f, dp(2)));
-        btnRow1.addView(demoBtn, weightMarginLp(1f, dp(2)));
-        statusCard.addView(btnRow1, fullWidthLp(dp(5)));
+        row1.addView(scanBtn, weightMarginLp(1f, dp(2)));
+        row1.addView(demoBtn, weightMarginLp(1f, dp(2)));
+        ctrlCard.addView(row1, fullWidthLp(dp(5)));
 
-        LinearLayout btnRow2 = new LinearLayout(this);
-        btnRow2.setOrientation(LinearLayout.HORIZONTAL);
-        disconnectBtn = makePillButton("Disconnect", C_CARD_HI, C_CORAL, 10.5f);
+        reconnectBtn = makePillButton("Reconnect Saved", C_CARD_HI, C_CYAN, 10.6f);
+        reconnectBtn.setSingleLine(true);
+        reconnectBtn.setEllipsize(TextUtils.TruncateAt.END);
+        reconnectBtn.setOnClickListener(v -> requestBtPermissionsAndReconnectSaved());
+        ctrlCard.addView(reconnectBtn, fullWidthLp(dp(5)));
+
+        LinearLayout row3 = new LinearLayout(this);
+        row3.setOrientation(LinearLayout.HORIZONTAL);
+        pingBtn = makePillButton("Send RF Ping", C_CARD_HI, C_EMERALD, 10.2f);
+        pingBtn.setSingleLine(true);
+        pingBtn.setEllipsize(TextUtils.TruncateAt.END);
+        pingBtn.setOnClickListener(v -> {
+            if (!engine.isConnected()) {
+                toast("Link a Heltec V4 or enable Demo Mode");
+                return;
+            }
+            if (engine.sendPing()) {
+                toast("RF Ping sent");
+            }
+        });
+        disconnectBtn = makePillButton("Disconnect", C_CARD_HI, C_CORAL, 10.2f);
+        disconnectBtn.setSingleLine(true);
+        disconnectBtn.setEllipsize(TextUtils.TruncateAt.END);
         disconnectBtn.setOnClickListener(v -> {
             engine.disconnect();
             toast("Radio disconnected");
         });
-        bgServiceBtn = makePillButton("Bg Link: Off", C_CARD_HI, C_MUTED, 10.5f);
-        bgServiceBtn.setOnClickListener(v -> toggleBackgroundService());
-        btnRow2.addView(disconnectBtn, weightMarginLp(1f, dp(2)));
-        btnRow2.addView(bgServiceBtn, weightMarginLp(1.1f, dp(2)));
-        statusCard.addView(btnRow2, fullWidthLp(0));
+        row3.addView(pingBtn, weightMarginLp(1.12f, dp(2)));
+        row3.addView(disconnectBtn, weightMarginLp(0.95f, dp(2)));
+        ctrlCard.addView(row3, fullWidthLp(0));
 
-        col.addView(statusCard, fullWidthLp(dp(8)));
+        col.addView(ctrlCard, fullWidthLp(dp(8)));
 
-        // Discovered BLE LoRa Nodes
+        // 4. Discovered BLE LoRa Nodes (tap to pair & save as default radio)
         col.addView(makeSectionHeader("Nearby BLE LoRa Nodes"));
         scannedNodesContainer = new LinearLayout(this);
         scannedNodesContainer.setOrientation(LinearLayout.VERTICAL);
         col.addView(scannedNodesContainer, fullWidthLp(dp(8)));
 
-        // Heard Peers
-        col.addView(makeSectionHeader("Heard Off-Grid Peers"));
+        // 5. Heard Mesh Peers
+        col.addView(makeSectionHeader("Heard Mesh Peers"));
         peersContainer = new LinearLayout(this);
         peersContainer.setOrientation(LinearLayout.VERTICAL);
         col.addView(peersContainer, fullWidthLp(0));
@@ -461,13 +416,13 @@ public final class MainActivity extends Activity implements OffGridLoraEngine.Li
         return sv;
     }
 
-    // ------------------------------------------------------------------ Tab 3: Setup
+    // ------------------------------------------------------------------ Tab 2: RF Config
 
-    private View buildSetupPane() {
+    private View buildConfigPane() {
         ScrollView sv = makeRoundScrollView();
         LinearLayout col = new LinearLayout(this);
         col.setOrientation(LinearLayout.VERTICAL);
-        col.setPadding(0, dp(2), 0, dp(38));
+        col.setPadding(0, dp(2), 0, dp(40));
 
         // 1. Callsign editor card
         col.addView(makeSectionHeader("Radio Callsign"));
@@ -492,9 +447,7 @@ public final class MainActivity extends Activity implements OffGridLoraEngine.Li
         callsignEdit.setPadding(dp(4), dp(4), dp(4), dp(4));
         callsignEdit.setOnEditorActionListener((tv, actionId, event) -> {
             if (event != null && event.getKeyCode() == KeyEvent.KEYCODE_ENTER) {
-                if (event.getAction() == KeyEvent.ACTION_DOWN) {
-                    saveCallsign();
-                }
+                if (event.getAction() == KeyEvent.ACTION_DOWN) saveCallsign();
                 return true;
             }
             if (actionId == EditorInfo.IME_ACTION_DONE || actionId == EditorInfo.IME_NULL) {
@@ -512,7 +465,75 @@ public final class MainActivity extends Activity implements OffGridLoraEngine.Li
         csCard.addView(saveCsBtn);
         col.addView(csCard, fullWidthLp(dp(8)));
 
-        // 2. FCC Part 15.247 Info Card
+        // 2. Active Channel editor & presets (croton, town, field, custom)
+        col.addView(makeSectionHeader("Active Mesh Channel"));
+        LinearLayout chCard = new LinearLayout(this);
+        chCard.setOrientation(LinearLayout.VERTICAL);
+        chCard.setPadding(dp(9), dp(8), dp(9), dp(8));
+        styleRounded(chCard, C_CARD, dp(14), C_LINE);
+
+        LinearLayout presetRow = new LinearLayout(this);
+        presetRow.setOrientation(LinearLayout.HORIZONTAL);
+        for (int i = 0; i < CHANNEL_PRESETS.length; i++) {
+            final String preset = CHANNEL_PRESETS[i];
+            Button pb = makePillButton("#" + preset, C_CARD_HI, C_MUTED, 10f);
+            pb.setSingleLine(true);
+            pb.setEllipsize(TextUtils.TruncateAt.END);
+            pb.setPadding(dp(4), dp(5), dp(4), dp(5));
+            pb.setOnClickListener(v -> {
+                engine.setActiveChannel(preset);
+                channelEdit.setText(engine.getActiveChannel());
+                hideImeAndRestoreScrollFocus(channelEdit);
+                toast("Channel set to #" + engine.getActiveChannel());
+            });
+            presetRow.addView(pb, weightMarginLp(1f, dp(2)));
+            channelPresetBtns[i] = pb;
+        }
+        chCard.addView(presetRow, fullWidthLp(dp(6)));
+
+        LinearLayout chEditRow = new LinearLayout(this);
+        chEditRow.setOrientation(LinearLayout.HORIZONTAL);
+        chEditRow.setGravity(Gravity.CENTER_VERTICAL);
+
+        channelEdit = new EditText(this);
+        channelEdit.setText(engine.getActiveChannel());
+        channelEdit.setHint("custom channel");
+        channelEdit.setHintTextColor(C_DIM);
+        channelEdit.setTextColor(C_WHITE);
+        channelEdit.setTextSize(11.5f);
+        channelEdit.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+        channelEdit.setSingleLine(true);
+        channelEdit.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD);
+        channelEdit.setImeOptions(EditorInfo.IME_ACTION_DONE);
+        channelEdit.setFilters(new InputFilter[]{ new InputFilter.LengthFilter(24) });
+        channelEdit.setPadding(dp(8), dp(6), dp(8), dp(6));
+        styleRounded(channelEdit, C_CARD_HI, dp(12), C_LINE);
+        channelEdit.setOnEditorActionListener((tv, actionId, event) -> {
+            if (event != null && event.getKeyCode() == KeyEvent.KEYCODE_ENTER) {
+                if (event.getAction() == KeyEvent.ACTION_DOWN) saveChannel();
+                return true;
+            }
+            if (actionId == EditorInfo.IME_ACTION_DONE || actionId == EditorInfo.IME_NULL) {
+                saveChannel();
+                return true;
+            }
+            return false;
+        });
+
+        Button saveChBtn = makePillButton("Set", C_CYAN, C_INK, 10.5f);
+        saveChBtn.setPadding(dp(10), dp(6), dp(10), dp(6));
+        saveChBtn.setOnClickListener(v -> saveChannel());
+
+        chEditRow.addView(channelEdit, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        LinearLayout.LayoutParams chBtnLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        chBtnLp.setMargins(dp(5), 0, 0, 0);
+        chEditRow.addView(saveChBtn, chBtnLp);
+        chCard.addView(chEditRow, fullWidthLp(0));
+
+        col.addView(chCard, fullWidthLp(dp(8)));
+
+        // 3. FCC Part 15.247 DTS Card
         col.addView(makeSectionHeader("FCC Part 15.247 DTS Radio"));
         LinearLayout fccCard = new LinearLayout(this);
         fccCard.setOrientation(LinearLayout.VERTICAL);
@@ -527,9 +548,8 @@ public final class MainActivity extends Activity implements OffGridLoraEngine.Li
         fccCard.addView(fccTitle);
 
         fccDetailTxt = new TextView(this);
-        fccDetailTxt.setText("US 915 MHz unlicensed DTS (≥500 kHz BW). Connects directly over BLE Nordic UART to Heltec V4 (0.4.1-mesh) & RNode KISS radios — zero cell service or phone needed.");
         fccDetailTxt.setTextColor(C_MUTED);
-        fccDetailTxt.setTextSize(10.2f);
+        fccDetailTxt.setTextSize(10.1f);
         fccDetailTxt.setPadding(0, dp(4), 0, dp(8));
         fccCard.addView(fccDetailTxt);
 
@@ -545,52 +565,242 @@ public final class MainActivity extends Activity implements OffGridLoraEngine.Li
             }
         });
         fccCard.addView(applyDtsBtn, fullWidthLp(0));
-        col.addView(fccCard, fullWidthLp(dp(10)));
+        col.addView(fccCard, fullWidthLp(dp(8)));
 
-        // 3. Prominent "iWear Link Pro (iPhone Bridge)" Suite Card
-        col.addView(makeSectionHeader("iWear Watch Suite"));
-        LinearLayout suiteCard = new LinearLayout(this);
-        suiteCard.setOrientation(LinearLayout.VERTICAL);
-        suiteCard.setPadding(dp(11), dp(10), dp(11), dp(10));
-        styleRounded(suiteCard, C_CARD, dp(14), C_CYAN);
+        // 4. Background Link & Saved Radio Card
+        col.addView(makeSectionHeader("Link & Saved Radio"));
+        LinearLayout linkCard = new LinearLayout(this);
+        linkCard.setOrientation(LinearLayout.VERTICAL);
+        linkCard.setPadding(dp(10), dp(8), dp(10), dp(9));
+        styleRounded(linkCard, C_CARD, dp(14), C_LINE);
 
-        TextView suiteTitle = new TextView(this);
-        suiteTitle.setText("iWear Link Pro (iPhone Bridge)");
-        suiteTitle.setTextColor(C_WHITE);
-        suiteTitle.setTextSize(12f);
-        suiteTitle.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
-        suiteCard.addView(suiteTitle);
+        savedRadioInfoTxt = new TextView(this);
+        savedRadioInfoTxt.setTextColor(C_MUTED);
+        savedRadioInfoTxt.setTextSize(10f);
+        savedRadioInfoTxt.setPadding(0, 0, 0, dp(7));
+        linkCard.addView(savedRadioInfoTxt);
 
-        suiteStatusTxt = new TextView(this);
-        suiteStatusTxt.setTextColor(C_MUTED);
-        suiteStatusTxt.setTextSize(10.3f);
-        suiteStatusTxt.setPadding(0, dp(3), 0, dp(8));
-        suiteCard.addView(suiteStatusTxt);
+        bgServiceBtn = makePillButton("Bg Link: Off", C_CARD_HI, C_MUTED, 10.5f);
+        bgServiceBtn.setOnClickListener(v -> toggleBackgroundService());
+        linkCard.addView(bgServiceBtn, fullWidthLp(dp(5)));
 
-        suiteActionBtn = makePillButton("Open iWear Link Pro", C_CYAN, C_INK, 11.5f);
-        suiteActionBtn.setOnClickListener(v -> openOrInstallIWearPro());
-        suiteCard.addView(suiteActionBtn, fullWidthLp(0));
-        col.addView(suiteCard, fullWidthLp(dp(8)));
+        forgetRadioBtn = makePillButton("Forget Saved Radio", C_CARD_HI, C_CORAL, 10.5f);
+        forgetRadioBtn.setOnClickListener(v -> {
+            if (!engine.hasSavedRadio()) {
+                toast("No saved radio to forget");
+                return;
+            }
+            engine.forgetSavedRadio();
+            toast("Saved radio forgotten");
+        });
+        linkCard.addView(forgetRadioBtn, fullWidthLp(0));
+        col.addView(linkCard, fullWidthLp(dp(8)));
 
-        // 4. Footer
-        TextView foot = new TextView(this);
-        foot.setText("OffGrid Watch v1.1.0 · Zero Internet · 100% Local BLE");
-        foot.setTextColor(C_DIM);
-        foot.setTextSize(9.5f);
-        foot.setGravity(Gravity.CENTER);
-        col.addView(foot, fullWidthLp(0));
+        // 5. Compact RF Activity Log (last 10 pings/frames for diagnostics)
+        col.addView(makeSectionHeader("RF Activity Log (Last 10)"));
+        rfLogContainer = new LinearLayout(this);
+        rfLogContainer.setOrientation(LinearLayout.VERTICAL);
+        col.addView(rfLogContainer, fullWidthLp(0));
 
         sv.addView(col);
         return sv;
     }
 
-    // ------------------------------------------------------------------ Cross-App Suite Bridge
+    // ------------------------------------------------------------------ Tab 3: Suite
+
+    private View buildSuitePane() {
+        ScrollView sv = makeRoundScrollView();
+        LinearLayout col = new LinearLayout(this);
+        col.setOrientation(LinearLayout.VERTICAL);
+        col.setPadding(0, dp(2), 0, dp(40));
+
+        col.addView(makeSectionHeader("iWear Watch Suite"));
+
+        // 1. Companion Card: OffGrid Messages (com.iwearlink.messages)
+        LinearLayout msgCard = new LinearLayout(this);
+        msgCard.setOrientation(LinearLayout.VERTICAL);
+        msgCard.setPadding(dp(11), dp(10), dp(11), dp(10));
+        styleRounded(msgCard, C_CARD, dp(14), C_EMERALD);
+
+        TextView msgTitle = new TextView(this);
+        msgTitle.setText("OffGrid Messages");
+        msgTitle.setTextColor(C_WHITE);
+        msgTitle.setTextSize(12f);
+        msgTitle.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
+        msgCard.addView(msgTitle);
+
+        messagesSuiteStatusTxt = new TextView(this);
+        messagesSuiteStatusTxt.setTextColor(C_MUTED);
+        messagesSuiteStatusTxt.setTextSize(10.2f);
+        messagesSuiteStatusTxt.setPadding(0, dp(3), 0, dp(8));
+        msgCard.addView(messagesSuiteStatusTxt);
+
+        messagesSuiteActionBtn = makePillButton("Open OffGrid Messages", C_EMERALD, C_INK, 11.2f);
+        messagesSuiteActionBtn.setOnClickListener(v -> openOrInstallOffGridMessages());
+        msgCard.addView(messagesSuiteActionBtn, fullWidthLp(0));
+        col.addView(msgCard, fullWidthLp(dp(8)));
+
+        // 2. Companion Card: iWear Link Pro (com.iwearlink.watch)
+        LinearLayout proCard = new LinearLayout(this);
+        proCard.setOrientation(LinearLayout.VERTICAL);
+        proCard.setPadding(dp(11), dp(10), dp(11), dp(10));
+        styleRounded(proCard, C_CARD, dp(14), C_CYAN);
+
+        TextView proTitle = new TextView(this);
+        proTitle.setText("iWear Link Pro");
+        proTitle.setTextColor(C_WHITE);
+        proTitle.setTextSize(12f);
+        proTitle.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
+        proCard.addView(proTitle);
+
+        proSuiteStatusTxt = new TextView(this);
+        proSuiteStatusTxt.setTextColor(C_MUTED);
+        proSuiteStatusTxt.setTextSize(10.2f);
+        proSuiteStatusTxt.setPadding(0, dp(3), 0, dp(8));
+        proCard.addView(proSuiteStatusTxt);
+
+        proSuiteActionBtn = makePillButton("Open iWear Link Pro", C_CYAN, C_INK, 11.2f);
+        proSuiteActionBtn.setOnClickListener(v -> openOrInstallIWearPro());
+        proCard.addView(proSuiteActionBtn, fullWidthLp(0));
+        col.addView(proCard, fullWidthLp(dp(8)));
+
+        // 3. About OffGrid Radio v2.0.0 Card
+        LinearLayout aboutCard = new LinearLayout(this);
+        aboutCard.setOrientation(LinearLayout.VERTICAL);
+        aboutCard.setPadding(dp(10), dp(8), dp(10), dp(8));
+        styleRounded(aboutCard, C_CARD, dp(12), C_LINE);
+
+        TextView aboutTitle = new TextView(this);
+        aboutTitle.setText("OffGrid Radio v2.0.0");
+        aboutTitle.setTextColor(C_WHITE);
+        aboutTitle.setTextSize(11f);
+        aboutTitle.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
+        aboutTitle.setGravity(Gravity.CENTER);
+        aboutCard.addView(aboutTitle);
+
+        TextView aboutSub = new TextView(this);
+        aboutSub.setText("Heltec V4 / RNode BLE Manager & RF Diagnostics\nZero Internet · Zero Trackers · 100% Local BLE");
+        aboutSub.setTextColor(C_DIM);
+        aboutSub.setTextSize(9.4f);
+        aboutSub.setGravity(Gravity.CENTER);
+        aboutSub.setPadding(0, dp(3), 0, 0);
+        aboutCard.addView(aboutSub);
+
+        col.addView(aboutCard, fullWidthLp(0));
+
+        sv.addView(col);
+        return sv;
+    }
+
+    // ------------------------------------------------------------------ Editor Actions
+
+    private void saveCallsign() {
+        engine.setCallsign(callsignEdit.getText().toString());
+        callsignEdit.setText(engine.getCallsign());
+        hideImeAndRestoreScrollFocus(callsignEdit);
+        toast("Callsign set to " + engine.getCallsign());
+    }
+
+    private void saveChannel() {
+        engine.setActiveChannel(channelEdit.getText().toString());
+        channelEdit.setText(engine.getActiveChannel());
+        hideImeAndRestoreScrollFocus(channelEdit);
+        toast("Channel set to #" + engine.getActiveChannel());
+    }
+
+    private void hideImeAndRestoreScrollFocus(View editor) {
+        if (editor != null) {
+            editor.clearFocus();
+            try {
+                InputMethodManager imm = (InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
+                if (imm != null) imm.hideSoftInputFromWindow(editor.getWindowToken(), 0);
+            } catch (Exception ignored) {}
+        }
+        focusActivePane();
+    }
+
+    // ------------------------------------------------------------------ Cross-App Handoff & Suite Bridge
+
+    private boolean isOffGridMessagesInstalled() {
+        try {
+            return getPackageManager().getLaunchIntentForPackage(OFFGRID_MESSAGES_PACKAGE) != null;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
 
     private boolean isIWearProInstalled() {
         try {
             return getPackageManager().getLaunchIntentForPackage(IWEAR_PRO_PACKAGE) != null;
         } catch (Throwable ignored) {
             return false;
+        }
+    }
+
+    /**
+     * Exact Cross-App Handoff to OffGrid Messages (`com.iwearlink.messages`):
+     *  1. Captures current/saved radioAddr, radioName, callsign, activeChannel.
+     *  2. Cleanly disconnects BLE & stops LoraLinkService so the Heltec V4 BLE slot is 100% free.
+     *  3. Launches com.iwearlink.messages with all 5 handoff string extras.
+     *  4. If not installed, opens the iWear F-Droid repo (with Play market:// fallback).
+     */
+    private void openOrInstallOffGridMessages() {
+        Intent launch = null;
+        try {
+            launch = getPackageManager().getLaunchIntentForPackage(OFFGRID_MESSAGES_PACKAGE);
+        } catch (Throwable ignored) {}
+
+        if (launch != null) {
+            // 1. Capture active/saved radio metadata BEFORE disconnecting
+            String radioAddr = "";
+            String radioName = "";
+            if (engine.mode == OffGridLoraEngine.LinkMode.BLE_RNODE
+                    && engine.connectedAddress != null && !engine.connectedAddress.isEmpty()) {
+                radioAddr = engine.connectedAddress;
+                radioName = (engine.deviceName != null) ? engine.deviceName : "";
+            } else if (engine.hasSavedRadio()) {
+                radioAddr = engine.getSavedRadioAddr();
+                radioName = engine.getSavedRadioName();
+            }
+            String callsign = engine.getCallsign();
+            String channel = engine.getActiveChannel();
+
+            // 2. Release Heltec V4 BLE connection & background service cleanly (zero BLE contention!)
+            if (engine.backgroundServiceActive) {
+                LoraLinkService.stop(this);
+            }
+            engine.disconnect();
+
+            // 3. Launch OffGrid Messages with the exact handoff extras
+            launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            launch.putExtra(MSG_EXTRA_RADIO_ADDR, radioAddr);
+            launch.putExtra(MSG_EXTRA_RADIO_NAME, radioName);
+            launch.putExtra(MSG_EXTRA_CALLSIGN, callsign);
+            launch.putExtra(MSG_EXTRA_CHANNEL, channel);
+            launch.putExtra(MSG_EXTRA_FROM_SUITE, getPackageName());
+            try {
+                startActivity(launch);
+                return;
+            } catch (Throwable e) {
+                toast("Unable to launch OffGrid Messages");
+                return;
+            }
+        }
+
+        // 4. Not installed yet -> open iWear F-Droid repo, fallback to market://details
+        try {
+            Intent web = new Intent(Intent.ACTION_VIEW, Uri.parse(FDROID_REPO_URL));
+            web.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(web);
+        } catch (Throwable e) {
+            try {
+                Intent market = new Intent(Intent.ACTION_VIEW,
+                        Uri.parse("market://details?id=" + OFFGRID_MESSAGES_PACKAGE));
+                market.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                startActivity(market);
+            } catch (Throwable ignored) {
+                toast("Install OffGrid Messages at keptlive.github.io/iwear-fdroid");
+            }
         }
     }
 
@@ -605,7 +815,6 @@ public final class MainActivity extends Activity implements OffGridLoraEngine.Li
             }
         } catch (Throwable ignored) {}
 
-        // Not installed -> open Google Play Store listing on watch
         try {
             Intent market = new Intent(Intent.ACTION_VIEW,
                     Uri.parse("market://details?id=" + IWEAR_PRO_PACKAGE));
@@ -618,22 +827,22 @@ public final class MainActivity extends Activity implements OffGridLoraEngine.Li
                 web.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
                 startActivity(web);
             } catch (Throwable ignored) {
-                toast("Play Store unavailable on this watch");
+                toast("Store unavailable on this watch");
             }
         }
     }
 
-    // ------------------------------------------------------------------ UI Refresh
+    // ------------------------------------------------------------------ Tab Selection & UI Refresh
 
     private void selectTab(int idx) {
         activeTab = idx;
         updateUiForegroundFlag();
-        chatPane.setVisibility(idx == TAB_CHAT ? View.VISIBLE : View.GONE);
         radioPane.setVisibility(idx == TAB_RADIO ? View.VISIBLE : View.GONE);
-        setupPane.setVisibility(idx == TAB_SETUP ? View.VISIBLE : View.GONE);
+        configPane.setVisibility(idx == TAB_CONFIG ? View.VISIBLE : View.GONE);
+        suitePane.setVisibility(idx == TAB_SUITE ? View.VISIBLE : View.GONE);
         for (int i = 0; i < 3; i++) {
             boolean active = (i == idx);
-            int accent = (i == TAB_CHAT) ? C_EMERALD : (i == TAB_RADIO ? C_AMBER : C_CYAN);
+            int accent = (i == TAB_RADIO) ? C_EMERALD : (i == TAB_CONFIG ? C_AMBER : C_CYAN);
             styleRounded(tabBtns[i], active ? C_CARD_HI : C_CARD, dp(12), active ? accent : C_LINE);
             tabBtns[i].setTextColor(active ? C_WHITE : C_MUTED);
         }
@@ -650,7 +859,8 @@ public final class MainActivity extends Activity implements OffGridLoraEngine.Li
             pillText = (engine.lastRssi != 0)
                     ? String.format(Locale.US, "● V4 · %d dBm · %+.1f dB · %dp",
                             engine.lastRssi, engine.lastSnr, engine.getPeerCount())
-                    : String.format(Locale.US, "● %s · %d peers", engine.deviceName, engine.getPeerCount());
+                    : String.format(Locale.US, "● %s · #%s · %dp",
+                            engine.deviceName, engine.getActiveChannel(), engine.getPeerCount());
         } else if (engine.mode == OffGridLoraEngine.LinkMode.DEMO) {
             strokeCol = C_AMBER;
             pillText = String.format(Locale.US, "● Demo · %d dBm · %+.1f dB · %dp",
@@ -662,176 +872,125 @@ public final class MainActivity extends Activity implements OffGridLoraEngine.Li
                 || engine.mode == OffGridLoraEngine.LinkMode.CONNECTING) {
             strokeCol = C_CYAN;
             pillText = "◌ " + engine.mode.label;
+        } else if (engine.hasSavedRadio()) {
+            strokeCol = C_LINE;
+            String savedLabel = engine.getSavedRadioName().isEmpty()
+                    ? engine.getSavedRadioAddr() : engine.getSavedRadioName();
+            pillText = "○ Saved: " + savedLabel;
         } else {
             strokeCol = C_DIM;
-            pillText = "○ Disconnected · Tap Radio";
+            pillText = "○ No Radio · Tap Scan V4";
         }
         linkPill.setText(pillText);
-        linkPill.setTextColor(strokeCol == C_DIM ? C_MUTED : C_WHITE);
+        linkPill.setTextColor((strokeCol == C_DIM || strokeCol == C_LINE) ? C_MUTED : C_WHITE);
         styleRounded(linkPill, C_CARD, dp(12), strokeCol);
 
-        if (activeTab == TAB_CHAT) refreshChatPane();
-        else if (activeTab == TAB_RADIO) refreshRadioPane();
-        else refreshSetupPane();
-    }
-
-    private void refreshChatPane() {
-        chatOnboardingHost.removeAllViews();
-        List<OffGridLoraEngine.RadioMsg> msgs = engine.getMessagesSnapshot();
-
-        if (!engine.isConnected() && msgs.isEmpty()) {
-            LinearLayout hero = new LinearLayout(this);
-            hero.setOrientation(LinearLayout.VERTICAL);
-            hero.setPadding(dp(10), dp(9), dp(10), dp(10));
-            styleRounded(hero, C_CARD, dp(14), C_EMERALD);
-
-            TextView t = new TextView(this);
-            t.setText("Off-Grid LoRa Ready");
-            t.setTextColor(C_WHITE);
-            t.setTextSize(12.2f);
-            t.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
-            t.setGravity(Gravity.CENTER);
-            hero.addView(t);
-
-            TextView sub = new TextView(this);
-            sub.setText("Pair a Heltec V4 over BLE or try Demo Mode now.");
-            sub.setTextColor(C_MUTED);
-            sub.setTextSize(10.3f);
-            sub.setGravity(Gravity.CENTER);
-            sub.setPadding(0, dp(3), 0, dp(7));
-            hero.addView(sub);
-
-            LinearLayout ctaRow = new LinearLayout(this);
-            ctaRow.setOrientation(LinearLayout.HORIZONTAL);
-            Button scanCta = makePillButton("Scan V4", C_EMERALD, C_INK, 10.8f);
-            scanCta.setOnClickListener(v -> {
-                selectTab(TAB_RADIO);
-                requestBtPermissionsAndScan();
-            });
-            Button demoCta = makePillButton("Try Demo", C_CARD_HI, C_AMBER, 10.8f);
-            demoCta.setOnClickListener(v -> {
-                engine.enableDemoMode(true);
-                toast("Demo Loopback active!");
-            });
-            ctaRow.addView(scanCta, weightMarginLp(1f, dp(2)));
-            ctaRow.addView(demoCta, weightMarginLp(1f, dp(2)));
-            hero.addView(ctaRow);
-
-            chatOnboardingHost.addView(hero, fullWidthLp(dp(6)));
-        }
-
-        chatFeedContainer.removeAllViews();
-        if (msgs.isEmpty()) {
-            TextView empty = new TextView(this);
-            empty.setText("No LoRa messages yet. Tap Ping or speak a message above.");
-            empty.setTextColor(C_DIM);
-            empty.setTextSize(10.5f);
-            empty.setGravity(Gravity.CENTER);
-            empty.setPadding(dp(6), dp(8), dp(6), dp(8));
-            chatFeedContainer.addView(empty);
-            return;
-        }
-
-        int limit = Math.min(20, msgs.size());
-        for (int i = 0; i < limit; i++) {
-            OffGridLoraEngine.RadioMsg m = msgs.get(i);
-            chatFeedContainer.addView(buildMessageCard(m), fullWidthLp(dp(5)));
-        }
-    }
-
-    private View buildMessageCard(OffGridLoraEngine.RadioMsg m) {
-        int accent = (m.direction == OffGridLoraEngine.RadioMsg.Direction.TX) ? C_CYAN
-                : (m.direction == OffGridLoraEngine.RadioMsg.Direction.RX ? C_EMERALD : C_AMBER);
-        int border = (accent & 0x55FFFFFF) | 0x22000000;
-
-        LinearLayout card = new LinearLayout(this);
-        card.setOrientation(LinearLayout.VERTICAL);
-        card.setPadding(dp(10), dp(7), dp(10), dp(7));
-        styleRounded(card, C_CARD, dp(12), border);
-
-        LinearLayout hdr = new LinearLayout(this);
-        hdr.setOrientation(LinearLayout.HORIZONTAL);
-
-        TextView sender = new TextView(this);
-        String dirTag = (m.direction == OffGridLoraEngine.RadioMsg.Direction.TX) ? ("↑ " + m.sender)
-                : (m.direction == OffGridLoraEngine.RadioMsg.Direction.RX ? ("↓ " + m.sender) : m.sender);
-        sender.setText(dirTag);
-        sender.setTextColor(accent);
-        sender.setTextSize(10.5f);
-        sender.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
-        sender.setSingleLine(true);
-        sender.setEllipsize(TextUtils.TruncateAt.END);
-
-        TextView time = new TextView(this);
-        time.setText(hhmmFmt.format(new Date(m.timeMs)));
-        time.setTextColor(C_DIM);
-        time.setTextSize(9.5f);
-        time.setGravity(Gravity.END);
-
-        LinearLayout.LayoutParams senderLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-        senderLp.setMargins(0, 0, dp(6), 0);
-        hdr.addView(sender, senderLp);
-        hdr.addView(time);
-        card.addView(hdr);
-
-        TextView body = new TextView(this);
-        body.setText(m.text);
-        body.setTextColor(C_WHITE);
-        body.setTextSize(11.5f);
-        body.setPadding(0, dp(2), 0, 0);
-        card.addView(body);
-
-        if (m.rssi != 0) {
-            TextView rf = new TextView(this);
-            String rfStr = (m.direction == OffGridLoraEngine.RadioMsg.Direction.RX)
-                    ? String.format(Locale.US, "RSSI %d dBm · SNR %+.1f dB", m.rssi, m.snr)
-                    : String.format(Locale.US, "RSSI %d dBm", m.rssi);
-            rf.setText(rfStr);
-            rf.setTextColor(C_MUTED);
-            rf.setTextSize(9.3f);
-            rf.setTypeface(Typeface.MONOSPACE);
-            rf.setPadding(dp(6), dp(2), dp(6), dp(2));
-            styleRounded(rf, C_CARD_HI, dp(8), C_LINE);
-            LinearLayout.LayoutParams rfLp = new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            rfLp.setMargins(0, dp(4), 0, 0);
-            card.addView(rf, rfLp);
-        }
-        return card;
+        if (activeTab == TAB_RADIO) refreshRadioPane();
+        else if (activeTab == TAB_CONFIG) refreshConfigPane();
+        else refreshSuitePane();
     }
 
     private void refreshRadioPane() {
-        radioModeTxt.setText(engine.mode.label + " · " + engine.deviceName);
-        radioBoardTxt.setText(engine.activePhyLabel);
+        boolean connected = engine.isConnected();
+        boolean hasSaved = engine.hasSavedRadio();
+        String savedName = engine.getSavedRadioName();
+        String savedAddr = engine.getSavedRadioAddr();
+        String savedDisplay = !savedName.isEmpty() ? savedName : savedAddr;
 
-        String rssiStr = (engine.lastRssi != 0) ? (engine.lastRssi + " dBm") : "--";
+        // Connection status header
+        if (connected || engine.mode == OffGridLoraEngine.LinkMode.CONNECTING
+                || engine.mode == OffGridLoraEngine.LinkMode.SCANNING) {
+            radioModeTxt.setText(engine.mode.label + " · " + engine.deviceName);
+        } else if (hasSaved) {
+            radioModeTxt.setText("Ready · " + savedDisplay);
+        } else {
+            radioModeTxt.setText("Disconnected · No LoRa Node");
+        }
+
+        // Firmware / board role / channel readout
+        if (engine.mode == OffGridLoraEngine.LinkMode.BLE_RNODE
+                || engine.mode == OffGridLoraEngine.LinkMode.DEMO) {
+            String fw = engine.firmwareVersion.isEmpty() ? "RNode" : ("v" + engine.firmwareVersion);
+            String role = engine.boardRole.isEmpty() ? "node" : engine.boardRole;
+            radioRoleTxt.setText(String.format(Locale.US, "%s · role: %s · #%s",
+                    fw, role, engine.getActiveChannel()));
+        } else if (engine.mode == OffGridLoraEngine.LinkMode.BLE_MESHTASTIC) {
+            radioRoleTxt.setText("Meshtastic BLE · detect-only");
+        } else if (hasSaved) {
+            radioRoleTxt.setText(String.format(Locale.US, "Saved V4 · #%s · %s",
+                    engine.getActiveChannel(), engine.getCallsign()));
+        } else {
+            radioRoleTxt.setText(String.format(Locale.US, "%s · #%s",
+                    engine.statusText, engine.getActiveChannel()));
+        }
+
+        radioPhyTxt.setText(engine.activePhyLabel);
+
+        // Live RF RSSI / SNR / BLE RSSI / Peers readout
+        String rfRssiStr = (engine.lastRssi != 0) ? (engine.lastRssi + " dBm") : "--";
         String snrStr = (engine.lastRssi != 0) ? String.format(Locale.US, "%+.1f dB", engine.lastSnr) : "--";
+        String bleRssiStr = (engine.bleRssi != 0) ? (engine.bleRssi + " dBm") : "--";
         radioMetricsTxt.setText(String.format(Locale.US,
-                "RSSI %s  |  SNR %s\nTX %d  ·  RX %d  ·  Peers %d",
-                rssiStr, snrStr, engine.txCount, engine.rxCount, engine.getPeerCount()));
+                "RF %s | SNR %s\nBLE %s | Peers %d",
+                rfRssiStr, snrStr, bleRssiStr, engine.getPeerCount()));
 
+        // Prominent OffGrid Messages Handoff CTA
+        boolean msgsInstalled = isOffGridMessagesInstalled();
+        if (msgsInstalled) {
+            radioMessagesCtaBtn.setText("Open OffGrid Messages");
+            styleRounded(radioMessagesCtaBtn, C_EMERALD, dp(16), C_EMERALD);
+            radioMessagesCtaBtn.setTextColor(C_INK);
+            if (engine.mode == OffGridLoraEngine.LinkMode.BLE_RNODE) {
+                radioMessagesHintTxt.setText("Releases V4 BLE cleanly & hands off #" + engine.getActiveChannel());
+            } else if (hasSaved) {
+                radioMessagesHintTxt.setText("Hands off saved " + savedDisplay + " · #" + engine.getActiveChannel());
+            } else {
+                radioMessagesHintTxt.setText("Jump to standalone LoRa messenger");
+            }
+        } else {
+            radioMessagesCtaBtn.setText("Get OffGrid Messages");
+            styleRounded(radioMessagesCtaBtn, C_CARD_HI, dp(16), C_EMERALD);
+            radioMessagesCtaBtn.setTextColor(C_EMERALD);
+            radioMessagesHintTxt.setText("Install standalone LoRa chat from iWear F-Droid");
+        }
+
+        // Quick Controls state
         scanBtn.setText(engine.isScanning() ? "Stop Scan" : "Scan V4");
-        demoBtn.setText(engine.mode == OffGridLoraEngine.LinkMode.DEMO ? "Exit Demo" : "Demo");
-        disconnectBtn.setEnabled(engine.isConnected() || engine.isScanning()
-                || engine.mode == OffGridLoraEngine.LinkMode.CONNECTING);
-        disconnectBtn.setAlpha(disconnectBtn.isEnabled() ? 1f : 0.45f);
-        bgServiceBtn.setText("Bg Link: " + (engine.backgroundServiceActive ? "On" : "Off"));
-        bgServiceBtn.setTextColor(engine.backgroundServiceActive ? C_EMERALD : C_MUTED);
+        demoBtn.setText(engine.mode == OffGridLoraEngine.LinkMode.DEMO ? "Exit Demo" : "Demo Mode");
 
-        // Nearby BLE LoRa Nodes
+        boolean canReconnect = hasSaved
+                && engine.mode != OffGridLoraEngine.LinkMode.BLE_RNODE
+                && engine.mode != OffGridLoraEngine.LinkMode.CONNECTING;
+        reconnectBtn.setEnabled(canReconnect);
+        reconnectBtn.setAlpha(canReconnect ? 1f : 0.42f);
+        reconnectBtn.setText(hasSaved ? ("Reconnect Saved (" + savedDisplay + ")") : "Reconnect Saved");
+
+        pingBtn.setEnabled(connected);
+        pingBtn.setAlpha(connected ? 1f : 0.45f);
+
+        boolean canDisconnect = connected || engine.isScanning()
+                || engine.mode == OffGridLoraEngine.LinkMode.CONNECTING;
+        disconnectBtn.setEnabled(canDisconnect);
+        disconnectBtn.setAlpha(canDisconnect ? 1f : 0.45f);
+
+        // Discovered BLE LoRa Nodes
         scannedNodesContainer.removeAllViews();
         List<OffGridLoraEngine.ScannedNode> nodes = engine.getScannedNodesSnapshot();
         if (nodes.isEmpty()) {
             TextView empty = new TextView(this);
             empty.setText(engine.isScanning()
                     ? "Listening for Heltec V4 / RNode / Meshtastic BLE…"
-                    : "Tap Scan V4 to find nearby Nordic UART or Meshtastic nodes.");
+                    : "Tap Scan V4 to pair & save a nearby Heltec V4 radio.");
             empty.setTextColor(C_DIM);
-            empty.setTextSize(10.2f);
+            empty.setTextSize(10.1f);
             empty.setPadding(dp(4), dp(2), dp(4), dp(4));
             scannedNodesContainer.addView(empty);
         } else {
             for (final OffGridLoraEngine.ScannedNode node : nodes) {
+                boolean isCurrent = !engine.connectedAddress.isEmpty()
+                        && engine.connectedAddress.equalsIgnoreCase(node.address);
+                boolean isSaved = hasSaved && savedAddr.equalsIgnoreCase(node.address);
+
                 LinearLayout row = new LinearLayout(this);
                 row.setOrientation(LinearLayout.HORIZONTAL);
                 row.setGravity(Gravity.CENTER_VERTICAL);
@@ -841,10 +1000,11 @@ public final class MainActivity extends Activity implements OffGridLoraEngine.Li
 
                 LinearLayout infoCol = new LinearLayout(this);
                 infoCol.setOrientation(LinearLayout.VERTICAL);
+
                 TextView name = new TextView(this);
-                name.setText(node.name);
+                name.setText(isSaved ? (node.name + " ★") : node.name);
                 name.setTextColor(C_WHITE);
-                name.setTextSize(11.5f);
+                name.setTextSize(11.3f);
                 name.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
                 name.setSingleLine(true);
                 name.setEllipsize(TextUtils.TruncateAt.END);
@@ -854,33 +1014,33 @@ public final class MainActivity extends Activity implements OffGridLoraEngine.Li
                 String proto = node.isRNode ? "RNode NUS" : (node.isMeshtastic ? "Meshtastic" : "LoRa BLE");
                 sub.setText(proto + " · " + node.rssi + " dBm");
                 sub.setTextColor(accent);
-                sub.setTextSize(9.8f);
+                sub.setTextSize(9.7f);
                 infoCol.addView(sub);
 
                 TextView tap = new TextView(this);
-                tap.setText("Link ›");
-                tap.setTextColor(C_WHITE);
-                tap.setTextSize(10.5f);
+                tap.setText(isCurrent ? "Linked" : "Pair ›");
+                tap.setTextColor(isCurrent ? C_EMERALD : C_WHITE);
+                tap.setTextSize(10.3f);
                 tap.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
 
                 row.addView(infoCol, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
                 row.addView(tap);
                 row.setOnClickListener(v -> {
                     engine.connect(node);
-                    toast("Connecting to " + node.name + "…");
+                    toast("Pairing " + node.name + "…");
                 });
                 scannedNodesContainer.addView(row, fullWidthLp(dp(5)));
             }
         }
 
-        // Heard Peers
+        // Heard Mesh Peers
         peersContainer.removeAllViews();
         List<LoraKissCodec.PeerInfo> peers = engine.getPeersSnapshot();
         if (peers.isEmpty()) {
             TextView empty = new TextView(this);
-            empty.setText("No peers heard yet. Send a Ping once linked.");
+            empty.setText("No mesh peers heard yet. Tap Send RF Ping once linked.");
             empty.setTextColor(C_DIM);
-            empty.setTextSize(10.2f);
+            empty.setTextSize(10.1f);
             empty.setPadding(dp(4), dp(2), dp(4), dp(4));
             peersContainer.addView(empty);
         } else {
@@ -896,7 +1056,7 @@ public final class MainActivity extends Activity implements OffGridLoraEngine.Li
                 TextView cs = new TextView(this);
                 cs.setText(p.callsign + " · " + p.tag);
                 cs.setTextColor(C_WHITE);
-                cs.setTextSize(11.2f);
+                cs.setTextSize(11.1f);
                 cs.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
                 cs.setSingleLine(true);
                 cs.setEllipsize(TextUtils.TruncateAt.END);
@@ -915,7 +1075,7 @@ public final class MainActivity extends Activity implements OffGridLoraEngine.Li
                 TextView rf = new TextView(this);
                 rf.setText(String.format(Locale.US, "RSSI %d dBm · SNR %+.1f dB", p.rssi, p.snr));
                 rf.setTextColor(p.rssi > -95 ? C_EMERALD : (p.rssi > -110 ? C_AMBER : C_CORAL));
-                rf.setTextSize(9.8f);
+                rf.setTextSize(9.7f);
                 rf.setTypeface(Typeface.MONOSPACE);
                 card.addView(rf);
 
@@ -924,24 +1084,162 @@ public final class MainActivity extends Activity implements OffGridLoraEngine.Li
         }
     }
 
-    private void refreshSetupPane() {
-        applyDtsBtn.setEnabled(engine.mode == OffGridLoraEngine.LinkMode.BLE_RNODE
+    private void refreshConfigPane() {
+        // Keep editors synced without interrupting active typing
+        if (!callsignEdit.hasFocus() && !callsignEdit.getText().toString().equals(engine.getCallsign())) {
+            callsignEdit.setText(engine.getCallsign());
+        }
+        String activeCh = engine.getActiveChannel();
+        if (!channelEdit.hasFocus() && !channelEdit.getText().toString().equals(activeCh)) {
+            channelEdit.setText(activeCh);
+        }
+
+        // Highlight active channel preset pill
+        for (int i = 0; i < CHANNEL_PRESETS.length; i++) {
+            boolean match = CHANNEL_PRESETS[i].equalsIgnoreCase(activeCh);
+            styleRounded(channelPresetBtns[i], match ? C_CARD_HI : C_BG, dp(12), match ? C_EMERALD : C_LINE);
+            channelPresetBtns[i].setTextColor(match ? C_EMERALD : C_MUTED);
+        }
+
+        // FCC Part 15.247 DTS details & lock warning
+        if (engine.mode == OffGridLoraEngine.LinkMode.BLE_RNODE && engine.isPhyLockedRole()) {
+            fccDetailTxt.setText("Active node role is '" + engine.boardRole
+                    + "' — PHY is firmware-locked on base/relay nodes to protect mesh uptime.");
+            applyDtsBtn.setText("PHY Locked (" + engine.boardRole + ")");
+        } else {
+            fccDetailTxt.setText("US 915 MHz unlicensed DTS (≥500 kHz BW). Sends RNode KISS frequency, bandwidth, SF12 & CR 4/6 config directly to Heltec V4.");
+            applyDtsBtn.setText("Apply FCC DTS to V4");
+        }
+        boolean canApply = (engine.mode == OffGridLoraEngine.LinkMode.BLE_RNODE
                 || engine.mode == OffGridLoraEngine.LinkMode.DEMO);
-        applyDtsBtn.setAlpha(applyDtsBtn.isEnabled() ? 1f : 0.45f);
+        applyDtsBtn.setEnabled(canApply);
+        applyDtsBtn.setAlpha(canApply ? 1f : 0.45f);
+
+        // Saved Radio & Background Link controls
+        if (engine.hasSavedRadio()) {
+            String sName = engine.getSavedRadioName();
+            String sAddr = engine.getSavedRadioAddr();
+            savedRadioInfoTxt.setText(sName.equals(sAddr)
+                    ? ("Saved default radio: " + sAddr)
+                    : ("Saved default: " + sName + "\n" + sAddr));
+        } else {
+            savedRadioInfoTxt.setText("No default radio saved yet. Pair a Heltec V4 in Radio tab.");
+        }
+
+        bgServiceBtn.setText("Bg Link: " + (engine.backgroundServiceActive ? "On" : "Off"));
+        bgServiceBtn.setTextColor(engine.backgroundServiceActive ? C_EMERALD : C_MUTED);
+        styleRounded(bgServiceBtn, C_CARD_HI, dp(16), engine.backgroundServiceActive ? C_EMERALD : C_LINE);
+
+        forgetRadioBtn.setEnabled(engine.hasSavedRadio());
+        forgetRadioBtn.setAlpha(engine.hasSavedRadio() ? 1f : 0.42f);
+
+        // Compact RF Activity Log (last 10 pings/frames for diagnostics)
+        rfLogContainer.removeAllViews();
+        List<OffGridLoraEngine.RadioMsg> msgs = engine.getMessagesSnapshot();
+        if (msgs.isEmpty()) {
+            TextView empty = new TextView(this);
+            empty.setText("No RF frames logged yet. Link V4 or tap Send RF Ping.");
+            empty.setTextColor(C_DIM);
+            empty.setTextSize(10.1f);
+            empty.setPadding(dp(4), dp(2), dp(4), dp(4));
+            rfLogContainer.addView(empty);
+            return;
+        }
+        int limit = Math.min(10, msgs.size());
+        for (int i = 0; i < limit; i++) {
+            rfLogContainer.addView(buildRfLogRow(msgs.get(i)), fullWidthLp(dp(4)));
+        }
+    }
+
+    private View buildRfLogRow(OffGridLoraEngine.RadioMsg m) {
+        int accent = (m.direction == OffGridLoraEngine.RadioMsg.Direction.TX) ? C_CYAN
+                : (m.direction == OffGridLoraEngine.RadioMsg.Direction.RX ? C_EMERALD : C_AMBER);
+
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setPadding(dp(9), dp(6), dp(9), dp(6));
+        styleRounded(card, C_CARD, dp(11), C_LINE);
+
+        LinearLayout hdr = new LinearLayout(this);
+        hdr.setOrientation(LinearLayout.HORIZONTAL);
+
+        TextView tag = new TextView(this);
+        String dir = (m.direction == OffGridLoraEngine.RadioMsg.Direction.TX) ? "↑ "
+                : (m.direction == OffGridLoraEngine.RadioMsg.Direction.RX ? "↓ " : "• ");
+        tag.setText(dir + m.sender + (m.isPing ? " [PING]" : ""));
+        tag.setTextColor(accent);
+        tag.setTextSize(10f);
+        tag.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
+        tag.setSingleLine(true);
+        tag.setEllipsize(TextUtils.TruncateAt.END);
+
+        TextView time = new TextView(this);
+        time.setText(hhmmFmt.format(new Date(m.timeMs)));
+        time.setTextColor(C_DIM);
+        time.setTextSize(9.2f);
+        time.setGravity(Gravity.END);
+
+        LinearLayout.LayoutParams tagLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        tagLp.setMargins(0, 0, dp(6), 0);
+        hdr.addView(tag, tagLp);
+        hdr.addView(time);
+        card.addView(hdr);
+
+        TextView body = new TextView(this);
+        body.setText(m.text);
+        body.setTextColor(C_WHITE);
+        body.setTextSize(10.3f);
+        body.setMaxLines(2);
+        body.setEllipsize(TextUtils.TruncateAt.END);
+        body.setPadding(0, dp(2), 0, 0);
+        card.addView(body);
+
+        if (m.rssi != 0) {
+            TextView rf = new TextView(this);
+            String rfStr = (m.direction == OffGridLoraEngine.RadioMsg.Direction.RX)
+                    ? String.format(Locale.US, "RSSI %d dBm · SNR %+.1f dB", m.rssi, m.snr)
+                    : String.format(Locale.US, "RSSI %d dBm", m.rssi);
+            rf.setText(rfStr);
+            rf.setTextColor(C_MUTED);
+            rf.setTextSize(9f);
+            rf.setTypeface(Typeface.MONOSPACE);
+            rf.setPadding(0, dp(2), 0, 0);
+            card.addView(rf);
+        }
+        return card;
+    }
+
+    private void refreshSuitePane() {
+        boolean msgsInstalled = isOffGridMessagesInstalled();
+        if (msgsInstalled) {
+            String radioSummary = engine.hasSavedRadio()
+                    ? (engine.getSavedRadioName().isEmpty() ? engine.getSavedRadioAddr() : engine.getSavedRadioName())
+                    : "your V4";
+            messagesSuiteStatusTxt.setText("Installed — 1-tap handoff releases BLE and opens chat on "
+                    + radioSummary + " (#" + engine.getActiveChannel() + ").");
+            messagesSuiteActionBtn.setText("Open OffGrid Messages");
+            styleRounded(messagesSuiteActionBtn, C_EMERALD, dp(16), C_EMERALD);
+            messagesSuiteActionBtn.setTextColor(C_INK);
+        } else {
+            messagesSuiteStatusTxt.setText("Dedicated Wear OS LoRa messenger companion for Heltec V4 — zero cloud, zero cell.");
+            messagesSuiteActionBtn.setText("Get OffGrid Messages");
+            styleRounded(messagesSuiteActionBtn, C_CARD_HI, dp(16), C_EMERALD);
+            messagesSuiteActionBtn.setTextColor(C_EMERALD);
+        }
 
         boolean proInstalled = isIWearProInstalled();
         if (proInstalled) {
-            suiteStatusTxt.setText(suiteReferrer.isEmpty()
-                    ? "Installed on this watch — jump directly to iPhone notifications, calls & media."
-                    : "Suite linked! Jump straight back to iWear Link Pro on your wrist.");
-            suiteActionBtn.setText("Open iWear Link Pro");
-            styleRounded(suiteActionBtn, C_EMERALD, dp(16), C_EMERALD);
-            suiteActionBtn.setTextColor(C_INK);
+            proSuiteStatusTxt.setText(IWEAR_PRO_PACKAGE.equals(suiteReferrer)
+                    ? "Suite linked! Jump straight back to iWear Link Pro on your wrist."
+                    : "Installed — jump directly to iPhone ANCS notifications, calls & media.");
+            proSuiteActionBtn.setText("Open iWear Link Pro");
+            styleRounded(proSuiteActionBtn, C_CYAN, dp(16), C_CYAN);
+            proSuiteActionBtn.setTextColor(C_INK);
         } else {
-            suiteStatusTxt.setText("Pair your Wear OS watch with an iPhone for ANCS alerts, calls & media — zero cloud.");
-            suiteActionBtn.setText("Get iWear Link Pro");
-            styleRounded(suiteActionBtn, C_CYAN, dp(16), C_CYAN);
-            suiteActionBtn.setTextColor(C_INK);
+            proSuiteStatusTxt.setText("Pair your Wear OS watch with an iPhone for ANCS alerts, calls & media — zero cloud.");
+            proSuiteActionBtn.setText("Get iWear Link Pro");
+            styleRounded(proSuiteActionBtn, C_CARD_HI, dp(16), C_CYAN);
+            proSuiteActionBtn.setTextColor(C_CYAN);
         }
     }
 
@@ -994,6 +1292,25 @@ public final class MainActivity extends Activity implements OffGridLoraEngine.Li
         requestPermissions(requiredBtPermissions(), REQ_BT_PERMS);
     }
 
+    private void requestBtPermissionsAndReconnectSaved() {
+        if (!engine.hasSavedRadio()) {
+            toast("No saved radio yet — tap Scan V4");
+            return;
+        }
+        if (hasConnectPermission()) {
+            if (engine.connectSavedRadio()) {
+                String label = engine.getSavedRadioName().isEmpty()
+                        ? engine.getSavedRadioAddr() : engine.getSavedRadioName();
+                toast("Reconnecting " + label + "…");
+            } else {
+                toast(engine.statusText);
+            }
+            return;
+        }
+        pendingReconnectAfterPerm = true;
+        requestPermissions(requiredBtPermissions(), REQ_BT_PERMS);
+    }
+
     private void toggleBackgroundService() {
         if (engine.backgroundServiceActive) {
             LoraLinkService.stop(this);
@@ -1032,6 +1349,18 @@ public final class MainActivity extends Activity implements OffGridLoraEngine.Li
                     toast(Build.VERSION.SDK_INT >= 31
                             ? "Grant Bluetooth permission to scan Heltec V4"
                             : "Grant Location permission (Wear OS 3.0 BLE scan)");
+                }
+            }
+            if (pendingReconnectAfterPerm) {
+                pendingReconnectAfterPerm = false;
+                if (connOk) {
+                    if (engine.connectSavedRadio()) {
+                        toast("Reconnecting saved V4…");
+                    } else {
+                        toast(engine.statusText);
+                    }
+                } else {
+                    toast("Grant Bluetooth permission to reconnect V4");
                 }
             }
             if (pendingServiceAfterPerm) {
@@ -1083,7 +1412,7 @@ public final class MainActivity extends Activity implements OffGridLoraEngine.Li
         TextView tv = new TextView(this);
         tv.setText(title);
         tv.setTextColor(C_MUTED);
-        tv.setTextSize(10.5f);
+        tv.setTextSize(10.3f);
         tv.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
         tv.setPadding(dp(4), dp(2), dp(4), dp(4));
         return tv;

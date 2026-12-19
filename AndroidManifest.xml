@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.iwearlink.offgrid"
-    android:versionCode="2"
-    android:versionName="1.1.0">
+    android:versionCode="3"
+    android:versionName="2.0.0">
 
     <uses-sdk android:minSdkVersion="30" android:targetSdkVersion="35" />
 
@@ -23,8 +23,9 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
 
-    <!-- Android 11+ package visibility for iWear Link Pro cross-linking & Wear OS Tile updates -->
+    <!-- Android 11+ package visibility for OffGrid Messages, iWear Link Pro & Wear OS Tile updates -->
     <queries>
+        <package android:name="com.iwearlink.messages" />
         <package android:name="com.iwearlink.watch" />
         <intent>
             <action android:name="androidx.wear.tiles.action.BIND_UPDATE_REQUESTER" />

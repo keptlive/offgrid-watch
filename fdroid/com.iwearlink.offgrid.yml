@@ -7,7 +7,7 @@ SourceCode: https://github.com/keptlive/offgrid-watch
 IssueTracker: https://github.com/keptlive/offgrid-watch/issues
 Changelog: https://github.com/keptlive/offgrid-watch/releases
 
-AutoName: OffGrid Watch
+AutoName: OffGrid Radio
 
 RepoType: git
 Repo: https://github.com/keptlive/offgrid-watch.git
@@ -22,7 +22,16 @@ Builds:
     build:
       - ./build-apk.sh
 
+  - versionName: 2.0.0
+    versionCode: 3
+    commit: v2.0.0
+    output: build/offgrid-watch-2.0.0.apk
+    prebuild:
+      - ./scripts/fetch-wear-libs.sh
+    build:
+      - ./build-apk.sh
+
 AutoUpdateMode: Version
 UpdateCheckMode: Tags
-CurrentVersion: 1.1.0
-CurrentVersionCode: 2
+CurrentVersion: 2.0.0
+CurrentVersionCode: 3
