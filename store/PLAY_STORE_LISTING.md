@@ -30,7 +30,7 @@
 
 1. **Form Factor & Bundle:**
    - Enable **Wear OS** form factor in Google Play Console.
-   - Upload `build/offgrid-watch-2.0.0-release.aab` (signed with `/root/.android/offgrid-watch-upload.keystore` — keep the same upload key across releases for seamless updates!).
+   - Upload `build/offgrid-watch-2.0.0-release.aab` (signed with the upload keystore; keep the same upload key for every release).
 2. **Data Safety Form:**
    - "Does your app collect or share any of the required user data types?" → **No** (no `INTERNET` permission, no analytics, no accounts).
 3. **Foreground Service Declaration (`connectedDevice`):**

@@ -1,12 +1,11 @@
 #!/usr/bin/env bash
 # Fetch Jetpack Wear OS Tiles 1.3.0 + ProtoLayout 1.1.0 runtime JARs (Zero Gradle).
-# Reuses local cached JARs from /root/loramidi/wear-tiles-libs/jars when present,
-# or downloads cleanly from Google Maven / Maven Central.
+# Copies JARs from WEAR_LIBS_CACHE when it is set and has them; otherwise downloads from Google Maven / Maven Central.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
 JARS_DIR="libs"
-LOCAL_CACHE="/root/loramidi/wear-tiles-libs/jars"
+LOCAL_CACHE=${WEAR_LIBS_CACHE:-}
 TMP_DIR=".tmp-fetch"
 mkdir -p "$JARS_DIR" "$TMP_DIR"
 trap 'rm -rf "$TMP_DIR"' EXIT
@@ -27,7 +26,7 @@ fetch_artifact() {
         return 0
     fi
 
-    if [ -s "$LOCAL_CACHE/$jar_name" ]; then
+    if [ -n "$LOCAL_CACHE" ] && [ -s "$LOCAL_CACHE/$jar_name" ]; then
         cp "$LOCAL_CACHE/$jar_name" "$out_jar"
         echo "  [local]  $out_jar"
         return 0
