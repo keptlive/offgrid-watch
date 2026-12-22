@@ -36,17 +36,18 @@ If `com.iwearlink.messages` is not installed, opens `https://keptlive.github.io/
 
 ```bash
 # 1. Run pure-Java host JVM protocol tests
-javac -Xlint:-options -source 17 -target 17 -d /tmp/ogt \
-  src/com/iwearlink/offgrid/LoraKissCodec.java tests/LoraKissTest.java && \
-  java -cp /tmp/ogt LoraKissTest
+./scripts/run-tests.sh
 
 # 2. Fetch Jetpack Wear OS Tiles JARs into libs/ & render store/tile PNG assets
 ./scripts/fetch-wear-libs.sh
 python3 scripts/render-assets.py
 
 # 3. Build signed Wear OS APK (verified with apksigner)
-./build-apk.sh
+KEYSTORE=/path/to/upload.keystore KEY_PASS=... ./build-apk.sh
 
 # 4. Build & validate signed Google Play App Bundle (.aab)
-./build-aab.sh
+KEYSTORE=/path/to/upload.keystore KEY_PASS=... ./build-aab.sh
 ```
+
+`KEYSTORE` and `KEY_PASS` are required; `KEY_ALIAS` defaults to `offgrid-upload`. The scripts never create a key.
+`UNSIGNED=1 ./build-apk.sh` builds without one.
